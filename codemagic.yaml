@@ -152,3 +152,34 @@ workflows:
       - build/ios/verified/Runner.ipa
       - build/ios/verified/Runner.xcarchive.zip
       - build/ios/verified/SHA256SUMS
+
+  ios-upload-existing-build-3:
+    name: Upload signed iOS 1.0.0 (3) to App Store Connect
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: Masjid iOS
+    environment:
+      xcode: '26.6'
+      groups:
+        - ios_upload_only
+    scripts:
+      - name: Verify the original IPA before upload
+        script: |
+          set -eu
+          : "${SIGNED_IPA_URL:?Set the secure IPA download URL in ios_upload_only}"
+          ipa=build/ios/ipa/Runner.ipa
+          mkdir -p build/ios/ipa
+          curl --fail --silent --location --proto '=https' --proto-redir '=https' \
+            --output "$ipa" -- "$SIGNED_IPA_URL" || { echo 'IPA download failed.' >&2; exit 1; }
+          expected=a6025f7f4b0e7b265d98eb4bf0dec46b36356e6bc4385adb11a096375cb8b69d
+          printf '%s  %s\n' "$expected" "$ipa" | shasum -a 256 -c -
+          python3 scripts/ios_release.py verify 3
+          mkdir -p build/verified-upload
+          mv "$ipa" build/verified-upload/Runner.ipa
+    artifacts:
+      - build/verified-upload/Runner.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
