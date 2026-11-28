@@ -1,3 +1,7 @@
+import 'public_installation.dart';
+
+import 'package:firebase_auth/firebase_auth.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -7,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'apns_readiness.dart';
+import 'backend_release.dart';
 import 'course_notifications_service.dart';
 
 /// Public announcements, courses, activities and homework only.
@@ -15,7 +20,7 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
   PublicNotificationsService._();
 
   static final instance = PublicNotificationsService._();
-  static const topic = 'masjid_public_updates_v1';
+  static const _legacyTopic = 'masjid_public_updates_v1';
   static const _preference = 'masjid_public_updates_enabled_v1';
 
   static final ValueNotifier<int?> requestedTab = ValueNotifier<int?>(null);
@@ -43,10 +48,10 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
     try {
       await FirebaseMessaging.instance
           .setForegroundNotificationPresentationOptions(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+            alert: true,
+            badge: true,
+            sound: true,
+          );
     } catch (_) {
       // A missing Apple push capability must not crash the public app.
     }
@@ -59,8 +64,9 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
         SnackBar(content: Text(body.isEmpty ? title : '$title — $body')),
       );
     });
-    _openedSubscription ??=
-        FirebaseMessaging.onMessageOpenedApp.listen(_openMessage);
+    _openedSubscription ??= FirebaseMessaging.onMessageOpenedApp.listen(
+      _openMessage,
+    );
     try {
       final initial = await FirebaseMessaging.instance.getInitialMessage();
       if (initial != null) _openMessage(initial);
@@ -68,13 +74,16 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
       // Malformed notifications do not block startup.
     }
     // ignore: deprecated_member_use
-    _rotationSubscription ??= FirebaseMessaging.instance.onTokenRefresh.listen(
-      (_) {
-        _retryCount = 0;
-        unawaited(_queueSync());
-      },
-      onError: (Object error) {},
-    );
+    _rotationSubscription ??= FirebaseMessaging.instance.onTokenRefresh.listen((
+      _,
+    ) {
+      _retryCount = 0;
+      unawaited(_queueSync());
+    }, onError: (Object error) {});
+    FirebaseAuth.instance.idTokenChanges().listen((_) {
+      _retryCount = 0;
+      unawaited(_queueSync());
+    });
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!prefs.containsKey(_preference)) {
@@ -116,14 +125,19 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
   Future<bool> _applyPreference() async {
     try {
       if (!await enabled()) {
-        await FirebaseMessaging.instance.unsubscribeFromTopic(topic);
+        if (upgradedFirebaseBackend) {
+          await PublicInstallation.sync(null);
+        } else {
+          await FirebaseMessaging.instance.unsubscribeFromTopic(_legacyTopic);
+        }
         _cancelRetry();
         return true;
       }
-      final permission =
-          await FirebaseMessaging.instance.getNotificationSettings();
+      final permission = await FirebaseMessaging.instance
+          .getNotificationSettings();
       if (permission.authorizationStatus != AuthorizationStatus.authorized &&
           permission.authorizationStatus != AuthorizationStatus.provisional) {
+        await PublicInstallation.sync(null);
         // Keep the desired preference. It can succeed once the user grants
         // permission in system Settings and returns to the app.
         _scheduleRetry();
@@ -140,8 +154,11 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
         _scheduleRetry();
         return false;
       }
-      // An idempotent operation: re-subscribing is safe after token refresh.
-      await FirebaseMessaging.instance.subscribeToTopic(topic);
+      if (upgradedFirebaseBackend) {
+        await PublicInstallation.sync(token);
+      } else {
+        await FirebaseMessaging.instance.subscribeToTopic(_legacyTopic);
+      }
       _cancelRetry();
       return true;
     } catch (_) {
@@ -184,6 +201,7 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
       if (permission.authorizationStatus != AuthorizationStatus.authorized &&
           permission.authorizationStatus != AuthorizationStatus.provisional) {
         await prefs.setBool(_preference, false);
+        await _queueSync();
         return false;
       }
       await prefs.setBool(_preference, true);

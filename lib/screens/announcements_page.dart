@@ -1,3 +1,12 @@
+import '../services/backend_release.dart';
+import '../services/public_installation.dart';
+
+import 'package:url_launcher/url_launcher.dart';
+
+import 'package:cloud_functions/cloud_functions.dart';
+
+import '../widgets/masjid_media.dart';
+
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -21,7 +30,15 @@ class AnnouncementColors {
 class AnnouncementsPage extends StatefulWidget {
   final bool isAdmin;
 
-  const AnnouncementsPage({super.key, this.isAdmin = false});
+  const AnnouncementsPage({
+    super.key,
+    this.isAdmin = false,
+    this.publishedStream,
+    this.hiddenStream,
+  });
+
+  final Stream<QuerySnapshot<Map<String, dynamic>>>? publishedStream;
+  final Stream<QuerySnapshot<Map<String, dynamic>>>? hiddenStream;
 
   @override
   State<AnnouncementsPage> createState() => _AnnouncementsPageState();
@@ -29,15 +46,43 @@ class AnnouncementsPage extends StatefulWidget {
 
 class _AnnouncementsPageState extends State<AnnouncementsPage> {
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _announcementsStream;
+  late final hiddenStream =
+      widget.hiddenStream ??
+      FirebaseFirestore.instance
+          .collection('hidden_announcements')
+          .snapshots(includeMetadataChanges: true);
   String? _deletingId;
+
+  Future<void> _setHidden(String id, bool hidden) async {
+    if (_deletingId != null) return;
+    setState(() => _deletingId = id);
+    try {
+      await FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable('setAnnouncementHidden')
+          .call({'id': id, 'hidden': hidden});
+      _showNotice(
+        hidden ? 'تم إخفاء الإعلان' : 'تم إظهار الإعلان دون إرسال إشعار',
+      );
+    } catch (_) {
+      _showNotice('تعذر تغيير الظهور. تحقق من الاتصال وصلاحية الإعلان.');
+    } finally {
+      if (mounted) setState(() => _deletingId = null);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _announcementsStream = FirebaseFirestore.instance
-        .collection('announcements')
-        .orderBy('publishedAt', descending: true)
-        .snapshots();
+    _announcementsStream =
+        widget.publishedStream ??
+        _publishedQuery().snapshots(includeMetadataChanges: true);
+  }
+
+  Query<Map<String, dynamic>> _publishedQuery() {
+    final public = FirebaseFirestore.instance.collection('announcements');
+    return upgradedFirebaseBackend && widget.isAdmin
+        ? public
+        : public.orderBy('publishedAt', descending: true);
   }
 
   void _showNotice(String text) {
@@ -50,7 +95,7 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
   }) async {
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => _AnnouncementEditorDialog(document: document),
+      builder: (dialogContext) => AnnouncementEditorDialog(document: document),
     );
     if (!mounted || saved != true) return;
     _showNotice(
@@ -82,23 +127,8 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
     if (confirm != true || !mounted) return;
     setState(() => _deletingId = document.id);
     try {
-      final data = document.data() ?? <String, dynamic>{};
-      final oldPath = (data['imagePath'] ?? '').toString();
       await document.reference.delete();
-      var imageCleanupFailed = false;
-      if (_isOwnedImagePath(document.id, oldPath)) {
-        try {
-          await FirebaseStorage.instance.ref(oldPath).delete();
-        } on FirebaseException catch (error) {
-          // Missing images need no cleanup; all other failures are reported.
-          if (error.code != 'object-not-found') imageCleanupFailed = true;
-        }
-      }
-      _showNotice(
-        imageCleanupFailed
-            ? 'تم حذف الإعلان، لكن تعذر حذف صورته من التخزين'
-            : 'تم حذف الإعلان بنجاح',
-      );
+      _showNotice('تم حذف الإعلان بنجاح');
     } on FirebaseException catch (error) {
       _showNotice(
         error.code == 'permission-denied'
@@ -117,62 +147,124 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _announcementsStream,
       builder: (context, snapshot) {
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 750),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 22, 18, 28),
-              children: [
-                const MosqueSectionHeader(
-                  emoji: '📢',
-                  title: 'إعلانات المسجد',
-                  subtitle: 'تابع آخر الإعلانات والمستجدات',
-                  accent: MosquePalette.amber,
-                ),
-                const SizedBox(height: 24),
-                if (widget.isAdmin) ...[
-                  FilledButton.icon(
-                    onPressed: _deletingId == null ? () => _openEditor() : null,
-                    icon: const Icon(Icons.add_circle_outline),
-                    label: const Text('إضافة إعلان جديد'),
-                  ),
-                  const SizedBox(height: 24),
-                ],
-                if (snapshot.hasError)
-                  const _StatusMessage(
-                    icon: Icons.error_outline,
-                    message: 'تعذر تحميل الإعلانات، حاول لاحقًا',
-                  )
-                else if (!snapshot.hasData)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 60),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else if (snapshot.data!.docs.isEmpty)
-                  const _StatusMessage(
-                    icon: Icons.inbox_outlined,
-                    message: 'لا توجد إعلانات حاليًا',
-                  )
-                else
-                  ...snapshot.data!.docs.map(
-                    (document) => Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: AnnouncementCard(
-                        data: document.data(),
-                        isAdmin: widget.isAdmin,
-                        isDeleting: _deletingId == document.id,
-                        onEdit: _deletingId == null
-                            ? () => _openEditor(document: document)
-                            : null,
-                        onDelete: _deletingId == null
-                            ? () => _deleteAnnouncement(document)
-                            : null,
-                      ),
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: upgradedFirebaseBackend && widget.isAdmin
+              ? hiddenStream
+              : null,
+          builder: (context, hiddenSnapshot) {
+            final visible = snapshot.data;
+            final hidden = hiddenSnapshot.data;
+            final publicConfirmed =
+                visible != null &&
+                !visible.metadata.isFromCache &&
+                !visible.metadata.hasPendingWrites;
+            final privateConfirmed =
+                hidden != null &&
+                !hidden.metadata.isFromCache &&
+                !hidden.metadata.hasPendingWrites;
+            final docs = [
+              if (publicConfirmed) ...visible.docs,
+              if (upgradedFirebaseBackend &&
+                  widget.isAdmin &&
+                  !hiddenSnapshot.hasError &&
+                  privateConfirmed)
+                ...hidden.docs,
+            ];
+            int published(Map<String, dynamic> data) {
+              final date = data['publishedAt'];
+              return date is Timestamp ? date.millisecondsSinceEpoch : 0;
+            }
+
+            docs.sort(
+              (a, b) => published(b.data()).compareTo(published(a.data())),
+            );
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 750),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 22, 18, 28),
+                  children: [
+                    const MosqueSectionHeader(
+                      emoji: '📢',
+                      title: 'إعلانات المسجد',
+                      subtitle: 'تابع آخر الإعلانات والمستجدات',
+                      accent: MosquePalette.amber,
                     ),
-                  ),
-              ],
-            ),
-          ),
+                    const SizedBox(height: 24),
+                    if (widget.isAdmin) ...[
+                      FilledButton.icon(
+                        onPressed: _deletingId == null
+                            ? () => _openEditor()
+                            : null,
+                        icon: const Icon(Icons.add_circle_outline),
+                        label: const Text('إضافة إعلان جديد'),
+                      ),
+                      const SizedBox(height: 24),
+                    ],
+                    if (upgradedFirebaseBackend &&
+                        widget.isAdmin &&
+                        hiddenSnapshot.hasError)
+                      const Text('تعذر تحميل الإعلانات المخفية'),
+                    if (snapshot.hasError)
+                      const _StatusMessage(
+                        icon: Icons.error_outline,
+                        message: 'تعذر تحميل الإعلانات، حاول لاحقًا',
+                      )
+                    else if (!snapshot.hasData)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 60),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (!publicConfirmed && docs.isEmpty)
+                      const Text(
+                        'يلزم اتصال بالخادم للتحقق من الإعلانات الحالية',
+                      )
+                    else if (docs.isEmpty)
+                      const _StatusMessage(
+                        icon: Icons.inbox_outlined,
+                        message: 'لا توجد إعلانات حاليًا',
+                      )
+                    else
+                      ...docs.map(
+                        (document) => Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: AnnouncementCard(
+                            data: document.data(),
+                            hidden:
+                                document.reference.parent.id ==
+                                'hidden_announcements',
+                            showVisibilityAction:
+                                upgradedFirebaseBackend &&
+                                hiddenSnapshot.hasData &&
+                                !hiddenSnapshot.hasError &&
+                                privateConfirmed,
+                            onVisibility:
+                                _deletingId == null &&
+                                    document.data()['coverRotation'] == null
+                                ? () => _setHidden(
+                                    document.id,
+                                    document.reference.parent.id ==
+                                        'announcements',
+                                  )
+                                : null,
+                            isAdmin: widget.isAdmin,
+                            isDeleting: _deletingId == document.id,
+                            onEdit:
+                                _deletingId == null &&
+                                    document.data()['coverRotation'] == null
+                                ? () => _openEditor(document: document)
+                                : null,
+                            onDelete: _deletingId == null
+                                ? () => _deleteAnnouncement(document)
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -184,6 +276,9 @@ class AnnouncementCard extends StatelessWidget {
   final Map<String, dynamic> data;
   final bool isAdmin;
   final bool isDeleting;
+  final bool hidden;
+  final bool showVisibilityAction;
+  final VoidCallback? onVisibility;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
@@ -192,6 +287,9 @@ class AnnouncementCard extends StatelessWidget {
     required this.data,
     this.isAdmin = false,
     this.isDeleting = false,
+    this.hidden = false,
+    this.showVisibilityAction = upgradedFirebaseBackend,
+    this.onVisibility,
     this.onEdit,
     this.onDelete,
   });
@@ -204,6 +302,9 @@ class AnnouncementCard extends StatelessWidget {
     final description = (data['description'] ?? '').toString();
     final isImportant = data['isImportant'] == true;
     final imageUrl = (data['imageUrl'] ?? '').toString().trim();
+    final recording = data['kind'] == 'recordedLesson'
+        ? _recordingUri(data['recordingUrl']?.toString() ?? '')
+        : null;
     final publishedAt = data['publishedAt'];
     final DateTime? publishedDate = publishedAt is Timestamp
         ? publishedAt.toDate().toLocal()
@@ -234,155 +335,203 @@ class AnnouncementCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                if (isImportant) ...[
-                  MosqueTag(
-                    text: 'إعلان مهم',
-                    color: isDark
-                        ? const Color(0xFFFFD700)
-                        : MosquePalette.amber,
-                    icon: Icons.star_outline_rounded,
-                  ),
-                  const SizedBox(height: 14),
-                ],
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 22,
-                    height: 1.35,
-                    fontWeight: FontWeight.w800,
-                    color: scheme.onSurface,
-                  ),
-                ),
-                if (description.trim().isNotEmpty) ...[
-                  const SizedBox(height: 13),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: MosquePalette.amber.withValues(
-                        alpha: isDark ? .12 : .075,
+                    if (hidden && isAdmin && data['coverRotation'] != null)
+                      const Text('جارٍ تأمين صورة الإعلان…'),
+                    if (hidden && isAdmin)
+                      const MosqueTag(
+                        text: 'مخفي عن المستخدمين',
+                        color: MosquePalette.amber,
+                        icon: Icons.visibility_off_outlined,
                       ),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      description,
+                    if (isImportant) ...[
+                      MosqueTag(
+                        text: 'إعلان مهم',
+                        color: isDark
+                            ? const Color(0xFFFFD700)
+                            : MosquePalette.amber,
+                        icon: Icons.star_outline_rounded,
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    Text(
+                      title,
                       style: TextStyle(
-                        fontSize: 16,
-                        height: 1.7,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 22,
+                        height: 1.35,
+                        fontWeight: FontWeight.w800,
                         color: scheme.onSurface,
                       ),
                     ),
-                  ),
-                ],
-                if (imageUrl.isNotEmpty) ...[
-                  const SizedBox(height: 15),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.network(
-                      imageUrl,
-                      width: double.infinity,
-                      fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) {
-                        return Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Center(
-                            child: Text(
-                              'تعذر عرض الصورة',
-                              style: TextStyle(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-                if (publishedDate != null) ...[
-                  const SizedBox(height: 16),
-                  const Divider(color: Color(0xFFFFC107), thickness: 2),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Wrap(
-                      textDirection: TextDirection.ltr,
-                      spacing: 180,
-                      runSpacing: 8,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          textDirection: TextDirection.ltr,
-                          children: [
-                            const Icon(
-                              Icons.calendar_today_outlined,
-                              size: 16,
-                              color: MosquePalette.amber,
-                            ),
-                            const SizedBox(width: 7),
-                            Text(
-                              '${twoDigits(publishedDate.day)}/'
-                              '${twoDigits(publishedDate.month)}/'
-                              '${publishedDate.year}',
-                              textDirection: TextDirection.ltr,
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 13,
+                    if (recording != null)
+                      TextButton.icon(
+                        icon: const Icon(Icons.play_circle_outline),
+                        label: const Text('فتح الدرس المسجّل'),
+                        onPressed: () async {
+                          try {
+                            if (await launchUrl(
+                              recording,
+                              mode: LaunchMode.externalApplication,
+                            )) {
+                              return;
+                            }
+                          } catch (_) {
+                            /* Show the same actionable message for an unavailable player. */
+                          }
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('تعذر فتح رابط التسجيل'),
                               ),
-                            ),
-                          ],
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          textDirection: TextDirection.ltr,
-                          children: [
-                            const Icon(
-                              Icons.access_time_outlined,
-                              size: 16,
-                              color: MosquePalette.amber,
-                            ),
-                            const SizedBox(width: 7),
-                            Text(
-                              '${twoDigits(publishedDate.hour)}:'
-                              '${twoDigits(publishedDate.minute)}',
-                              textDirection: TextDirection.ltr,
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                if (isAdmin) ...[
-                  const SizedBox(height: 12),
-                  Divider(color: scheme.outlineVariant),
-                  const SizedBox(height: 9),
-                  Wrap(
-                    textDirection: TextDirection.rtl,
-                    spacing: 9,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: onEdit,
-                        icon: const Icon(Icons.edit_outlined),
-                        label: const Text('تعديل'),
+                            );
+                          }
+                        },
                       ),
-                      OutlinedButton.icon(
-                        onPressed: onDelete,
-                        icon: isDeleting
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.delete_outline),
-                        label: const Text('حذف'),
+                    if (description.trim().isNotEmpty) ...[
+                      const SizedBox(height: 13),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: MosquePalette.amber.withValues(
+                            alpha: isDark ? .12 : .075,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          description,
+                          style: TextStyle(
+                            fontSize: 16,
+                            height: 1.7,
+                            fontWeight: FontWeight.w500,
+                            color: scheme.onSurface,
+                          ),
+                        ),
                       ),
                     ],
-                  ),
-                ],
+                    if (hidden && isAdmin && (data['imagePath'] ?? '') != '')
+                      MosqueStoredImage(path: data['imagePath'] as String)
+                    else if (imageUrl.isNotEmpty) ...[
+                      const SizedBox(height: 15),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.network(
+                          imageUrl,
+                          width: double.infinity,
+                          fit: BoxFit.contain,
+                          errorBuilder: (context, error, stackTrace) {
+                            return Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Center(
+                                child: Text(
+                                  'تعذر عرض الصورة',
+                                  style: TextStyle(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                    if (publishedDate != null) ...[
+                      const SizedBox(height: 16),
+                      const Divider(color: Color(0xFFFFC107), thickness: 2),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          textDirection: TextDirection.ltr,
+                          spacing: 180,
+                          runSpacing: 8,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              textDirection: TextDirection.ltr,
+                              children: [
+                                const Icon(
+                                  Icons.calendar_today_outlined,
+                                  size: 16,
+                                  color: MosquePalette.amber,
+                                ),
+                                const SizedBox(width: 7),
+                                Text(
+                                  '${twoDigits(publishedDate.day)}/'
+                                  '${twoDigits(publishedDate.month)}/'
+                                  '${publishedDate.year}',
+                                  textDirection: TextDirection.ltr,
+                                  style: TextStyle(
+                                    color: scheme.onSurfaceVariant,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              textDirection: TextDirection.ltr,
+                              children: [
+                                const Icon(
+                                  Icons.access_time_outlined,
+                                  size: 16,
+                                  color: MosquePalette.amber,
+                                ),
+                                const SizedBox(width: 7),
+                                Text(
+                                  '${twoDigits(publishedDate.hour)}:'
+                                  '${twoDigits(publishedDate.minute)}',
+                                  textDirection: TextDirection.ltr,
+                                  style: TextStyle(
+                                    color: scheme.onSurfaceVariant,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (isAdmin) ...[
+                      const SizedBox(height: 12),
+                      Divider(color: scheme.outlineVariant),
+                      const SizedBox(height: 9),
+                      Wrap(
+                        textDirection: TextDirection.rtl,
+                        spacing: 9,
+                        runSpacing: 8,
+                        children: [
+                          if (showVisibilityAction)
+                            OutlinedButton.icon(
+                              onPressed: onVisibility,
+                              icon: Icon(
+                                hidden
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                              ),
+                              label: Text(hidden ? 'إظهار' : 'إخفاء'),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: onEdit,
+                            icon: const Icon(Icons.edit_outlined),
+                            label: const Text('تعديل'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: onDelete,
+                            icon: isDeleting
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.delete_outline),
+                            label: const Text('حذف'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -424,22 +573,24 @@ class _StatusMessage extends StatelessWidget {
   }
 }
 
-class _AnnouncementEditorDialog extends StatefulWidget {
+class AnnouncementEditorDialog extends StatefulWidget {
   final DocumentSnapshot<Map<String, dynamic>>? document;
 
-  const _AnnouncementEditorDialog({this.document});
+  const AnnouncementEditorDialog({super.key, this.document});
 
   @override
-  State<_AnnouncementEditorDialog> createState() =>
+  State<AnnouncementEditorDialog> createState() =>
       _AnnouncementEditorDialogState();
 }
 
-class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
+class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   static const int _maxImageBytes = 5 * 1024 * 1024;
 
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
+  bool recordedLesson = false;
+  String recordingUrl = '';
   bool _isImportant = false;
   bool _isSaving = false;
   Uint8List? _newImage;
@@ -449,6 +600,9 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
   String _existingImageUrl = '';
   String _existingImagePath = '';
 
+  bool get _isHidden =>
+      widget.document?.reference.parent.id == 'hidden_announcements';
+
   @override
   void initState() {
     super.initState();
@@ -456,6 +610,8 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
     if (data == null) return;
     _titleController.text = (data['title'] ?? '').toString();
     _descriptionController.text = (data['description'] ?? '').toString();
+    recordedLesson = data['kind'] == 'recordedLesson';
+    recordingUrl = data['recordingUrl']?.toString() ?? '';
     _isImportant = data['isImportant'] == true;
     _existingImageUrl = (data['imageUrl'] ?? '').toString();
     _existingImagePath = (data['imagePath'] ?? '').toString();
@@ -531,6 +687,20 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  Future<void> _cleanupImage(String id, String path) async {
+    try {
+      if (upgradedFirebaseBackend) {
+        await FirebaseFunctions.instanceFor(region: 'us-central1')
+            .httpsCallable('cleanupUnreferencedAnnouncementCover')
+            .call({'id': id, 'path': path});
+      } else {
+        await FirebaseStorage.instance.ref(path).delete();
+      }
+    } on FirebaseException {
+      // Cleanup is best effort. Preserve the outcome of the Firestore save.
+    }
+  }
+
   Future<void> _save() async {
     if (_isSaving || !_formKey.currentState!.validate()) return;
     final user = FirebaseAuth.instance.currentUser;
@@ -557,12 +727,17 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
           _newImage!,
           SettableMetadata(contentType: _imageContentType),
         );
-        nextImageUrl = await imageRef.getDownloadURL();
+        nextImageUrl = _isHidden ? '' : await imageRef.getDownloadURL();
         nextImagePath = path;
       }
 
       if (widget.document == null) {
+        await PublicInstallation.confirmPublisher();
         await reference.set({
+          if (recordedLesson) ...{
+            'kind': 'recordedLesson',
+            'recordingUrl': recordingUrl.trim(),
+          },
           'title': _titleController.text.trim(),
           'description': _descriptionController.text.trim(),
           'isImportant': _isImportant,
@@ -573,6 +748,10 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
         });
       } else {
         await reference.update({
+          if (recordedLesson) ...{
+            'kind': 'recordedLesson',
+            'recordingUrl': recordingUrl.trim(),
+          },
           'title': _titleController.text.trim(),
           'description': _descriptionController.text.trim(),
           'isImportant': _isImportant,
@@ -584,21 +763,13 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
       // Cleanup old image only after the Firestore document was saved.
       if (_isOwnedImagePath(reference.id, oldImagePath) &&
           oldImagePath != nextImagePath) {
-        try {
-          await FirebaseStorage.instance.ref(oldImagePath).delete();
-        } on FirebaseException {
-          // Editing remains successful even when cleanup is unavailable.
-        }
+        await _cleanupImage(reference.id, oldImagePath);
       }
       if (mounted) Navigator.of(context).pop(true);
     } on FirebaseException catch (error) {
       // If Firestore failed after upload, remove the unreferenced new image.
       if (uploadedPath != null) {
-        try {
-          await FirebaseStorage.instance.ref(uploadedPath).delete();
-        } on FirebaseException {
-          // A cleanup failure does not hide the original error.
-        }
+        await _cleanupImage(reference.id, uploadedPath);
       }
       _showError(
         error.code == 'permission-denied' || error.code == 'unauthorized'
@@ -609,11 +780,7 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
       );
     } catch (_) {
       if (uploadedPath != null) {
-        try {
-          await FirebaseStorage.instance.ref(uploadedPath).delete();
-        } on FirebaseException {
-          // Ignore cleanup failure.
-        }
+        await _cleanupImage(reference.id, uploadedPath);
       }
       _showError('تعذر حفظ الإعلان، حاول مرة أخرى');
     } finally {
@@ -623,10 +790,11 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final privatePreview = _isHidden && _existingImagePath.isNotEmpty;
     final showOldImage =
         _newImage == null &&
         !_removeCurrentImage &&
-        _existingImageUrl.isNotEmpty;
+        (privatePreview || _existingImageUrl.isNotEmpty);
     return AlertDialog(
       title: Text(
         widget.document == null ? 'إضافة إعلان جديد' : 'تعديل الإعلان',
@@ -651,23 +819,43 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
                   validator: (value) {
                     final title = (value ?? '').trim();
                     if (title.isEmpty) return 'يرجى إدخال عنوان الإعلان';
-                    if (title.length < 2) return 'العنوان قصير جدًا';
                     return null;
                   },
                 ),
+                if (upgradedFirebaseBackend && widget.document == null)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('درس مسجّل'),
+                    value: recordedLesson,
+                    onChanged: _isSaving
+                        ? null
+                        : (value) =>
+                              setState(() => recordedLesson = value == true),
+                  ),
+                if (recordedLesson)
+                  TextFormField(
+                    initialValue: recordingUrl,
+                    maxLength: 2048,
+                    textDirection: TextDirection.ltr,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'رابط التسجيل',
+                    ),
+                    onChanged: (v) => recordingUrl = v,
+                    validator: (v) => _recordingUri(v ?? '') == null
+                        ? 'أدخل رابط تسجيل آمنًا يبدأ بـ https'
+                        : null,
+                  ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _descriptionController,
                   maxLength: 2000,
                   maxLines: 5,
                   decoration: const InputDecoration(
-                    labelText: 'تفاصيل الإعلان',
+                    labelText: 'تفاصيل الإعلان (اختياري)',
                     alignLabelWithHint: true,
                     border: OutlineInputBorder(),
                   ),
-                  validator: (value) => (value ?? '').trim().isEmpty
-                      ? 'يرجى إدخال تفاصيل الإعلان'
-                      : null,
                 ),
                 CheckboxListTile(
                   title: const Text('إعلان مهم'),
@@ -699,6 +887,11 @@ class _AnnouncementEditorDialogState extends State<_AnnouncementEditorDialog> {
                             height: 150,
                             width: double.infinity,
                             fit: BoxFit.contain,
+                          )
+                        : privatePreview
+                        ? MosqueStoredImage(
+                            path: _existingImagePath,
+                            height: 150,
                           )
                         : Image.network(
                             _existingImageUrl,
@@ -754,3 +947,13 @@ bool _isOwnedImagePath(String announcementId, String path) {
   return path.startsWith('announcements/$announcementId/images/');
 }
 
+Uri? _recordingUri(String value) {
+  final uri = Uri.tryParse(value.trim());
+  return uri != null &&
+          uri.scheme == 'https' &&
+          uri.hasAuthority &&
+          uri.host.isNotEmpty &&
+          uri.userInfo.isEmpty
+      ? uri
+      : null;
+}

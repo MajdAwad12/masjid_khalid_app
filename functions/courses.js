@@ -10,7 +10,8 @@ const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {deleteLinkedRegistrations} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
-const {staffRegistrationAction, verificationReference, verifiedPage, syncPage,
+const {applyParticipantDecision, staffRegistrationAction,
+  verificationReference, verifiedPage, syncPage,
   newDecision, deliverDecision, retryDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
@@ -23,7 +24,6 @@ const hash = (value) => crypto.createHash("sha256")
     .update(value).digest("hex");
 const keyPattern = /^[a-f0-9]{64}$/;
 const tokenPattern = /^.{20,4096}$/s;
-const registrationStates = ["pending", "accepted", "rejected"];
 
 /** Validate a required user-entered text field. */
 function limitedText(value, field, max, min = 1) {
@@ -398,7 +398,7 @@ function makeCourseFunctions({db, requireAdmin}) {
           (sameLegacy ? legacy : null);
         const regRef = existing?.ref || newRef;
         const previousState = existing?.get("status") || null;
-        if (previousState === "accepted") {
+        if (previousState === "accepted" || existing?.get("removed") === true) {
           throw new HttpsError("already-exists", "Already enrolled.");
         }
         await changeSeats(tx, course,
@@ -471,7 +471,7 @@ function makeCourseFunctions({db, requireAdmin}) {
               courseTitle: currentTitles.get(item.get("courseId")) ||
               item.get("courseTitle") || "",
               fullName: item.get("fullName") || "",
-              status: item.get("status"),
+              status: item.get("status"), removed: item.get("removed") === true,
               registrationId: item.id,
             }))};
         }),
@@ -484,7 +484,7 @@ function makeCourseFunctions({db, requireAdmin}) {
       const data = request.data || {};
       const courseId = requireCourseId(data.courseId);
       const registrationId = requireRegistrationId(data.registrationId);
-      if (!["accepted", "rejected"].includes(data.decision)) {
+      if (!["accepted", "rejected", "remove"].includes(data.decision)) {
         throw new HttpsError("invalid-argument", "Invalid decision.");
       }
       const regRef = db.collection("course_registrations")
@@ -498,24 +498,9 @@ function makeCourseFunctions({db, requireAdmin}) {
             courseId || !course.exists) {
           throw new HttpsError("not-found", "Registration not found.");
         }
-        const previousState = registration.get("status");
-        if (!registrationStates.includes(previousState)) {
-          throw new HttpsError("failed-precondition", "Invalid state.");
-        }
-        if (previousState === data.decision &&
-            registration.get("removed") !== true) {
-          return {changed: false, registration: registration.data()};
-        }
-        if (previousState !== data.decision) {
-          await changeSeats(tx, course,
-              previousState, data.decision,
-              {device: unverifiedDevice(registration)});
-        }
-        tx.update(regRef, {status: data.decision, removed: false,
-          decidedAt: FieldValue.serverTimestamp(), decidedBy: adminUid,
-          ...newDecision(), updatedBy: adminUid});
-        return {changed: true,
-          registration: {...registration.data(), status: data.decision}};
+        const changed = await applyParticipantDecision(tx, course, registration,
+            data.decision, adminUid, data.expectedStatus);
+        return {changed};
       });
       const notified = decision.changed && await deliverDecision(db, regRef);
       return {notified, changed: decision.changed};

@@ -1,3 +1,5 @@
+import 'public_installation.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
@@ -19,6 +21,7 @@ class HomeworkService {
     required String imagePath,
     required bool isVisible,
   }) async {
+    if (isVisible) await PublicInstallation.confirmPublisher();
     await _functions.httpsCallable('saveHomework').call({
       'homeworkId': id,
       'title': title.trim(),

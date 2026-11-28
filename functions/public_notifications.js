@@ -1,15 +1,13 @@
 "use strict";
 /* eslint-disable require-jsdoc, valid-jsdoc */
 
-// Public-only FCM broadcasts. No personal registration records or user IDs
-// are sent to the topic. All writes to the delivery ledger are Admin SDK only.
+// Publication routing and delivery receipts are server-owned.
 const crypto = require("node:crypto");
 const {onDocumentWritten} = require("firebase-functions/v2/firestore");
 const {getMessaging} = require("firebase-admin/messaging");
-const {FieldValue, Timestamp} = require("firebase-admin/firestore");
-const logger = require("firebase-functions/logger");
+const {FieldPath} = require("firebase-admin/firestore");
+const {onCall, HttpsError} = require("firebase-functions/v2/https");
 
-const PUBLIC_TOPIC = "masjid_public_updates_v1";
 const DELIVERY_COLLECTION = "security_public_notification_deliveries";
 
 const kinds = {
@@ -35,147 +33,218 @@ const kinds = {
   },
 };
 
-function notExpired(value, nowMs) {
-  return !(value instanceof Timestamp) || value.toMillis() > nowMs;
-}
-
-function publiclyVisible(kind, data, nowMs) {
+function publiclyVisible(kind, data) {
   if (!data || typeof data.title !== "string" || !data.title.trim()) {
     return false;
   }
-  if (kind === "announcements") {
-    return notExpired(data.expiresAt, nowMs);
-  }
-  if (data.isVisible !== true) return false;
-  if (kind === "activities" && !notExpired(data.hideAt, nowMs)) {
-    return false;
-  }
-  return true;
+  return kind === "announcements" || data.isVisible === true;
 }
 
-function messageFor(kind, data, itemId) {
+const installations = "security_public_installations";
+const tokenOwners = "security_public_token_owners";
+const digest = (text) => crypto.createHash("sha256").update(text).digest("hex");
+const freshnessMs = 90 * 86400000;
+
+function messageFor(kind, data, itemId, token) {
   const config = kinds[kind];
-  const name = data.title.trim();
-  const body = name.length > 110 ? `${name.slice(0, 107)}…` : name;
-  const prefix = kind === "activities" && data.kind === "trip" ?
-    "🚌 رحلة جديدة" : config.title;
+  const recording = kind === "announcements" && data.kind === "recordedLesson";
   return {
-    topic: PUBLIC_TOPIC,
-    notification: {title: prefix, body},
-    data: {type: "new_public_item", section: config.section,
-      itemId, kind},
-    android: {priority: "high"},
-    apns: {payload: {aps: {sound: "default"}}},
+    token,
+    notification: {
+      title: recording ? "درس مسجّل جديد" : config.title,
+      body: "افتح التطبيق للاطلاع على الجديد.",
+    },
+    data: {type: "new_public_item", section: config.section, itemId,
+      kind: recording ? "recordedLesson" : kind},
+    android: {priority: "high"}, apns: {payload: {aps: {sound: "default"}}},
   };
 }
 
-// Retry only known temporary FCM errors. FCM may still deliver duplicates after
-// an ambiguous network failure; its API cannot promise exactly-once delivery.
-const transientCodes = new Set([
-  "messaging/server-unavailable", "messaging/internal-error",
-  "messaging/quota-exceeded", "unavailable",
-]);
-
-async function sendWithTransientRetry(send, message) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await send(message);
-    } catch (error) {
-      const code = String(error.code || "");
-      if (!transientCodes.has(code) || attempt === 2) throw error;
-      await new Promise((resolve) => setTimeout(resolve,
-          attempt === 0 ? 500 : 1500));
-    }
+// Possession of the installation secret authorizes changes only to that
+// installation. The caller cannot set an owner UID or claim a bound token.
+async function syncInstallation(db, req) {
+  const {deviceKey, token, bindPublisher} = req.data || {};
+  if (typeof deviceKey !== "string" || !/^[a-f0-9]{64}$/.test(deviceKey) ||
+      (bindPublisher !== true && token !== null && (typeof token !== "string" ||
+      !/^\S{20,4096}$/.test(token)))) {
+    throw new HttpsError("invalid-argument", "Invalid installation.");
   }
+  const id = digest("publication:" + deviceKey);
+  const ref = db.collection(installations).doc(id);
+  const owners = db.collection(tokenOwners);
+  const ownerUid = req.auth?.uid ?? null;
+  await db.runTransaction(async (tx) => {
+    if (ownerUid && (token || bindPublisher === true)) {
+      const profile = await tx.get(db.collection("users").doc(ownerUid));
+      if (req.auth.token?.admin !== true || profile.get("role") !== "admin") {
+        throw new HttpsError("permission-denied", "Inactive administrator.");
+      }
+    }
+    const current = await tx.get(ref);
+    if (bindPublisher === true) {
+      if (!ownerUid) throw new HttpsError("unauthenticated", "Login required.");
+      if (current.exists && current.get("ownerUid") !== ownerUid) {
+        tx.update(ref, {ownerUid, ownerSince: Date.now()});
+      }
+      return;
+    }
+    const nextId = token ? digest(token) : null;
+    const next = nextId ? await tx.get(owners.doc(nextId)) : null;
+    if (next?.exists && next.get("installation") !== id) {
+      throw new HttpsError("failed-precondition", "Token already bound.");
+    }
+    if (token && !current.exists) {
+      const ip = req.rawRequest?.ip || req.rawRequest?.socket?.remoteAddress ||
+        (process.env.FUNCTIONS_EMULATOR === "true" ? "emulator" : null);
+      if (typeof ip !== "string" || !ip) {
+        throw new HttpsError("unavailable", "Cannot verify request origin.");
+      }
+      const hour = Math.floor(Date.now() / 3600000);
+      const limit = db.collection("security_public_enrollment_limits")
+          .doc(digest("public-ip:" + ip));
+      const before = await tx.get(limit);
+      const count = before.get("hour") === hour ? before.get("count") : 0;
+      if (count >= 240) {
+        throw new HttpsError("resource-exhausted", "Too many installations.");
+      }
+      tx.set(limit, {hour, count: count + 1});
+    }
+    const old = current.get("tokenId");
+    if (old && old !== nextId) tx.delete(owners.doc(old));
+    if (token) {
+      tx.set(owners.doc(nextId), {installation: id});
+      tx.set(ref, {ownerUid, token, tokenId: nextId, touched: Date.now(),
+        ownerSince: current.get("ownerUid") === ownerUid ?
+          current.get("ownerSince") ?? Date.now() : Date.now(),
+        enrolled: current.get("enrolled") ?? Date.now()});
+    } else if (current.exists) {
+      tx.delete(ref);
+    }
+  });
+  return {synced: true};
 }
 
-// A document gets only one publication alert, even if it is edited or hidden
-// and shown again. The ledger prevents repeated sends from duplicate events.
-// FCM is best-effort and does not guarantee exactly-once device delivery.
-async function publishOnce(db, kind, itemId, data, send = (message) =>
-  getMessaging().send(message)) {
-  const ledger = db.collection(DELIVERY_COLLECTION)
-      .doc(`${kind}_${itemId}`);
-  const attempt = crypto.randomUUID();
-  const claimed = await db.runTransaction(async (tx) => {
-    const before = await tx.get(ledger);
-    if (before.exists) {
-      const state = before.get("state");
-      if (state === "dispatching") {
-        // FCM might already have accepted this message.
-        if (before.get("leaseUntil") <= Date.now()) {
-          tx.update(ledger, {state: "uncertain"});
-        }
-        return false;
+const invalidCodes = new Set(["messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token"]);
+const transientCodes = new Set(["messaging/server-unavailable",
+  "messaging/internal-error", "messaging/quota-exceeded"]);
+
+async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
+    publication) {
+  const receipt = ledger.collection("recipients")
+      .doc(digest(ledger.id + ":" + device.id));
+  const content = db.collection(kind).doc(itemId);
+  const claim = await db.runTransaction(async (tx) => {
+    const [prior, current, item] = await Promise.all([
+      tx.get(receipt), tx.get(device.ref), tx.get(content)]);
+    if (prior.get("state") === "dispatching") {
+      if (prior.get("started") + 120000 > Date.now()) {
+        throw new Error("Delivery in progress.");
       }
-      if (state !== "reserved") return false;
-      if (before.get("leaseUntil") > Date.now()) {
-        throw new Error("Publication reservation still active.");
-      }
-      if (before.get("attempts") >= 3) {
-        tx.update(ledger, {state: "failed"});
-        return false;
-      }
+      tx.update(receipt, {state: "uncertain"});
+      return null;
     }
-    const fields = {kind, itemId, state: "reserved", attempt,
-      attempts: (before.get("attempts") || 0) + 1,
-      leaseUntil: Date.now() + 120000, startedAt: FieldValue.serverTimestamp()};
-    if (before.exists) tx.update(ledger, fields);
-    else tx.create(ledger, fields);
-    return true;
-  });
-  if (!claimed) return false;
-  const dispatch = await db.runTransaction(async (tx) => {
-    const doc = await tx.get(ledger);
-    if (doc.get("state") !== "reserved" || doc.get("attempt") !== attempt) {
-      return false;
+    if (prior.exists && prior.get("state") !== "retry") return null;
+    if (current.exists && current.get("touched") < Date.now() - freshnessMs) {
+      tx.delete(db.collection(tokenOwners).doc(current.get("tokenId")));
+      tx.delete(device.ref);
+      return null;
     }
-    tx.update(ledger, {state: "dispatching"});
-    return true;
+    if (!current.exists || !current.get("token") ||
+        current.get("ownerUid") === undefined ||
+        !Number.isFinite(current.get("ownerSince")) ||
+        !Number.isFinite(current.get("enrolled")) ||
+        !Number.isFinite(current.get("touched")) ||
+        current.get("ownerUid") === publisher ||
+        current.get("enrolled") > cutoff ||
+        current.get("ownerSince") > cutoff ||
+        !publiclyVisible(kind, item.data()) ||
+        item.get("restoredFromHidden") === true) return null;
+    const attempts = (prior.get("attempts") || 0) + 1;
+    tx.set(receipt, {state: "dispatching", attempts, started: Date.now()});
+    return {token: current.get("token"), attempts};
   });
-  if (!dispatch) return false;
-  let acknowledged = false;
+  if (!claim) return;
+  let errorCode;
   try {
-    const id = await sendWithTransientRetry(send,
-        messageFor(kind, data, itemId));
-    acknowledged = true;
-    await ledger.update({state: "sent", messageId: id,
-      sentAt: FieldValue.serverTimestamp()});
-    return true;
+    await getMessaging().send(
+        messageFor(kind, publication, itemId, claim.token));
   } catch (error) {
-    // A failed attempt is recorded for investigation. Do not automatically
-    // retry an ambiguous send: the remote service might have accepted it.
-    logger.error("Public content notification failed", {kind, itemId,
-      code: error.code || "unknown"});
-    try {
-      await ledger.update({state: acknowledged ? "uncertain" : "failed",
-        failedAt: FieldValue.serverTimestamp(),
-        errorCode: String(error.code || "unknown").slice(0, 80)});
-    } catch (updateError) {
-      logger.warn("Notification delivery ledger update failed", {kind,
-        itemId, code: updateError.code || "unknown"});
-    }
-    return false;
+    errorCode = error.code || "unknown";
   }
+  if (!errorCode) {
+    await receipt.update({state: "sent"});
+    return;
+  }
+  if (invalidCodes.has(errorCode)) {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(device.ref);
+      if (current.get("token") === claim.token) {
+        tx.delete(db.collection(tokenOwners).doc(current.get("tokenId")));
+        tx.delete(device.ref);
+      }
+      tx.update(receipt, {state: "invalid"});
+    });
+    return;
+  }
+  const retry = transientCodes.has(errorCode) && claim.attempts < 3;
+  await receipt.update({state: retry ? "retry" : "failed", errorCode});
+  if (retry) throw new Error("Temporary publication delivery failure.");
 }
 
-// The trigger fires when a record becomes publicly visible for the first
-// time (creation or first publication of a draft). Editing an existing visible
-// record does not generate new notifications.
 async function handleWrite(db, kind, event) {
-  const after = event.data?.after;
-  if (!after?.exists) return;
-  const next = after.data();
-  const nowMs = Date.now();
-  if (!publiclyVisible(kind, next, nowMs)) return;
-  const previous = event.data?.before?.exists ?
-    event.data.before.data() : null;
-  if (publiclyVisible(kind, previous, nowMs)) return;
-  await publishOnce(db, kind, event.params.itemId, next);
+  const next = event.data?.after.data();
+  const previous = event.data?.before.data();
+  if ((kind === "announcements" && previous) ||
+      !publiclyVisible(kind, next) || next.restoredFromHidden ||
+      publiclyVisible(kind, previous)) return;
+  // Rules bind the announcement creator to request.auth.uid. Other content
+  // writes are server-only and requireAdmin supplies the verified actor.
+  const publisher = kind === "announcements" || !previous ?
+    next.createdBy : next.updatedBy;
+  if (typeof publisher !== "string" || !publisher) return;
+  const itemId = event.params.itemId;
+  const ledger = db.collection(DELIVERY_COLLECTION).doc(kind + "_" + itemId);
+  const cutoff = event.data.after.updateTime.toMillis();
+  // A different publication or a completed legacy topic ledger never replays.
+  const active = await db.runTransaction(async (tx) => {
+    const old = await tx.get(ledger);
+    if (old.exists) {
+      return old.get("eventId") === event.id &&
+      old.get("state") === "paging";
+    }
+    tx.create(ledger, {eventId: event.id, state: "paging", cursor: null});
+    return true;
+  });
+  if (!active) return;
+  for (;;) {
+    const entry = await ledger.get();
+    if (entry.get("state") !== "paging") return;
+    const cursor = entry.get("cursor");
+    let query = db.collection(installations).orderBy(FieldPath.documentId());
+    if (cursor) query = query.startAfter(cursor);
+    const page = await query.limit(40).get();
+    // Concurrent Eventarc retries must not advance a cursor past a receipt
+    // that another invocation is still delivering.
+    for (let offset = 0; offset < page.docs.length; offset += 8) {
+      const results = await Promise.allSettled(page.docs.slice(offset,
+          offset + 8).map((device) => deliver(db, ledger, device, kind, itemId,
+          publisher, cutoff, next)));
+      const failure = results.find((r) => r.status === "rejected");
+      if (failure) throw failure.reason;
+    }
+    await db.runTransaction(async (tx) => {
+      const latest = await tx.get(ledger);
+      if (latest.get("cursor") !== cursor) return;
+      if (page.docs.length < 40) tx.update(ledger, {state: "complete"});
+      else tx.update(ledger, {cursor: page.docs.at(-1).id});
+    });
+  }
 }
 
 function makePublicNotificationFunctions({db}) {
-  const output = {};
+  const output = {syncPublicInstallation: onCall({region: "us-central1"},
+      (req) => syncInstallation(db, req))};
   for (const [kind, config] of Object.entries(kinds)) {
     output[config.functionName] = onDocumentWritten({
       document: `${kind}/{itemId}`,
@@ -186,5 +255,4 @@ function makePublicNotificationFunctions({db}) {
   return output;
 }
 
-module.exports = {makePublicNotificationFunctions, PUBLIC_TOPIC,
-  publiclyVisible, messageFor, publishOnce};
+module.exports = {makePublicNotificationFunctions, publiclyVisible, messageFor};

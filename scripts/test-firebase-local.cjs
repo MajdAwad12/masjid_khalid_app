@@ -9,7 +9,7 @@ const {createRequire} = require('node:module');
 const ROOT = path.resolve(__dirname, '..');
 const requireFx = createRequire(path.join(ROOT, 'functions', 'package.json'));
 const HOST = '127.0.0.1';
-const PROJECT = 'masjid-khalid-app';
+const PROJECT = process.env.GCLOUD_PROJECT || "masjid-khalid-app";
 process.env.FIREBASE_AUTH_EMULATOR_HOST = `${HOST}:9099`;
 process.env.FIRESTORE_EMULATOR_HOST = `${HOST}:8080`;
 process.env.GCLOUD_PROJECT = PROJECT;
@@ -67,6 +67,87 @@ async function main() {
     });
     const token=await login(baseEmail,firstPass);
     check((await listUsers(token)).status===200,'active administrator may list users');
+    for (const [region, name] of [
+      ['us-central1', 'deleteExpiredAnnouncements'],
+      ['me-west1', 'autoHideActivities'],
+    ]) {
+      const url = 'http://' + HOST + ':5001/' + PROJECT + '/' + region + '/' + name;
+      const response = await fetch(url, {method:'OPTIONS'});
+      assert.equal(response.status,404,name + ' must be absent from Functions discovery');
+    }
+    const news = db.collection('announcements').doc();
+    const hidden = db.collection('hidden_announcements').doc(news.id);
+    const storageHost=process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+    if(storageHost) assert.match(storageHost,/^(localhost|127\.0\.0\.1):[0-9]+$/);
+    let cover, objectUrl;
+    const oldDownloadToken=require('node:crypto').randomUUID();
+    try {
+      await news.set({title:'عنوان فقط',createdBy:admin.uid,publishedAt:new Date()});
+      const move=(value,auth=token)=>call('setAnnouncementHidden',{id:news.id,hidden:value},auth);
+      assert.ok((await move(true,null)).status>=400);
+      if(storageHost){
+        const bucket=requireFx('firebase-admin/storage').getStorage().bucket(PROJECT+'.appspot.com');
+        cover=bucket.file('announcements/'+news.id+'/images/fixture.png');
+        await cover.save(Buffer.from('local image fixture'),{metadata:{contentType:'image/png',
+          metadata:{firebaseStorageDownloadTokens:oldDownloadToken}}});
+        objectUrl='http://'+storageHost+'/v0/b/'+bucket.name+'/o/'+encodeURIComponent(cover.name)+'?alt=media';
+        await news.update({imagePath:cover.name,imageUrl:objectUrl.replace(
+          'http://'+storageHost,'https://firebasestorage.googleapis.com')+'&token='+oldDownloadToken});
+        assert.equal((await fetch(objectUrl+'&token='+oldDownloadToken)).status,200);
+      }
+      assert.equal((await move(true)).status,200);
+      if(cover){
+        assert.ok([401,403,404].includes((await fetch(objectUrl+'&token='+oldDownloadToken)).status),'old URL revoked');
+        assert.equal((await cover.exists())[0],false);
+        const path=(await hidden.get()).get('imagePath');
+        assert.notEqual(path,cover.name);
+        cover=cover.bucket.file(path);
+        objectUrl='http://'+storageHost+'/v0/b/'+cover.bucket.name+'/o/'+encodeURIComponent(path)+'?alt=media';
+        assert.ok([401,403].includes((await fetch(objectUrl)).status),'hidden cover access denied');
+        assert.equal((await fetch(objectUrl,{headers:{Authorization:'Bearer '+token}})).status,200,
+          'verified admin may view the private cover');
+        const staleDelete=await fetch(objectUrl.split('?')[0],{
+          method:'DELETE',headers:{Authorization:'Bearer '+token}
+        });
+        assert.equal(staleDelete.status,403,'stale client deletion preserves hidden cover');
+        const [metadata]=await cover.getMetadata();
+        assert.notEqual(metadata.metadata.firebaseStorageDownloadTokens,oldDownloadToken);
+      }
+      assert.equal((await news.get()).exists,false);
+      assert.equal((await hidden.get()).get('title'),'عنوان فقط');
+      await hidden.update({title:'عنوان معدل',expiresAt:new Date(1)});
+      assert.equal((await move(false)).status,200);
+      assert.equal((await news.get()).get('expiresAt').toMillis(),1);
+      assert.equal((await news.get()).get('restoredFromHidden'),true);
+      assert.equal((await news.get()).get('title'),'عنوان معدل');
+      if(cover) {
+        assert.equal((await fetch(objectUrl)).status,200);
+        console.log('PASS: hidden cover URL revocation, Storage rules and restoration');
+      }
+      console.log('PASS: manual hide, edit and silent restoration preserve a past legacy timestamp');
+    } finally {await Promise.all([news.delete(),hidden.delete()]);
+      if(cover) await cover.delete({ignoreNotFound:true});
+    }
+    if (storageHost) {
+      const bucket = requireFx('firebase-admin/storage').getStorage().bucket(PROJECT+'.appspot.com');
+      await require('./test-announcement-covers-local.cjs').testAnnouncementCovers({
+        db, bucket, host: storageHost, call, token, uid: admin.uid,
+      });
+    }
+    const key = require('node:crypto').randomBytes(32).toString('hex');
+    const deviceToken = 'local-only-'+key;
+    const publicId = require('node:crypto').createHash('sha256').update('publication:'+key).digest('hex');
+    const installation = db.collection('security_public_installations').doc(publicId);
+    const sync = (data,auth)=>call('syncPublicInstallation',{deviceKey:key,...data},auth);
+    try {
+      check((await sync({token:deviceToken,ownerUid:admin.uid})).status===200,'guest enrolls without an account');
+      assert.equal((await installation.get()).get('ownerUid'),null);
+      check((await sync({bindPublisher:true},token)).status===200,'publisher binds existing device');
+      assert.equal((await installation.get()).get('ownerUid'),admin.uid);
+      await sync({token:deviceToken});
+      assert.equal((await installation.get()).get('ownerUid'),null);
+    } finally {await sync({token:null});}
+    check(!(await installation.get()).exists,'opt-out removes public subscription');
     await require('./test-registration-privacy-local.cjs').testRegistrationPrivacy({
       db, call, token, apiRoot: `http://${HOST}:8080/v1/projects/${PROJECT}/databases/(default)/documents`,
     });
@@ -91,6 +172,9 @@ async function main() {
     check((await auth.getUser(uid)).disabled===true,'deactivated admin is disabled in Auth');
     check((await db.collection('users').doc(uid).get()).data()?.role==='disabled','deactivated admin profile is disabled');
     check((await listUsers(secondToken)).status>=400,'stale token cannot list users after role revocation');
+    check((await call('cleanupUnreferencedAnnouncementCover',
+      {id:'fixture',path:'announcements/fixture/images/old.png'},secondToken)).status===403,
+    'revoked administrator cannot request cover cleanup');
     for (const kind of ['Course','Activity']) {
       const stale = await call('manage'+kind+'Registration',{action:'erase'},secondToken);
       check(stale.status===403,'revoked staff cannot manage '+kind+' registrations');
@@ -100,6 +184,10 @@ async function main() {
     const owner = db.collection('security_admin_recovery_email_owners').doc(stamp);
     await recovery.set({email: baseEmail});
     await owner.set({uid: admin.uid});
+    const deviceRecord=db.collection('security_public_installations').doc(stamp);
+    const tokenOwner=db.collection('security_public_token_owners').doc(stamp);
+    await deviceRecord.set({ownerUid:admin.uid,tokenId:stamp});
+    await tokenOwner.set({installation:stamp});
     const deletion = await call('deleteOwnAdminAccount', {}, token);
     check(deletion.status === 200, 'administrator requests their own erasure');
     check(!(await db.collection('users').doc(admin.uid).get()).exists, 'access removed immediately');
@@ -107,6 +195,8 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 500));
     }
     check(!(await owner.get()).exists && !(await recovery.get()).exists, 'recovery data erased');
+    check(!(await deviceRecord.get()).exists && !(await tokenOwner.get()).exists,
+      'administrator publication subscription and token mapping erased');
     await assert.rejects(auth.getUser(admin.uid), {code:'auth/user-not-found'});
     check((await auth.getUser(uid)).disabled, 'another account survives erasure');
     console.log('ALL CURRENT ADMIN EMULATOR TESTS PASSED');

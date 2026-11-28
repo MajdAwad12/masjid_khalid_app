@@ -10,7 +10,6 @@ class ActivityItem {
   final String imagePath;
   final DateTime? departureAt;
   final DateTime? returnAt;
-  final DateTime? hideAt;
   final int? capacity;
   final int acceptedCount;
   final int pendingCount;
@@ -29,7 +28,6 @@ class ActivityItem {
     required this.imagePath,
     required this.departureAt,
     required this.returnAt,
-    required this.hideAt,
     required this.capacity,
     required this.acceptedCount,
     required this.pendingCount,
@@ -60,7 +58,6 @@ class ActivityItem {
       imagePath: (d['imagePath'] ?? '').toString(),
       departureAt: date('departureAt'),
       returnAt: date('returnAt'),
-      hideAt: date('hideAt'),
       capacity: rawCapacity is num && rawCapacity > 0
           ? rawCapacity.toInt()
           : null,
@@ -78,10 +75,8 @@ class ActivityItem {
   int? get remaining => capacity == null
       ? null
       : (capacity! - acceptedCount - pendingCount).clamp(0, capacity!).toInt();
-  bool get isPublic =>
-      isVisible && (hideAt == null || hideAt!.isAfter(DateTime.now()));
   bool get canRegister =>
-      isPublic &&
+      isVisible &&
       isOpen &&
       !isFull &&
       (departureAt == null || departureAt!.isAfter(DateTime.now()));

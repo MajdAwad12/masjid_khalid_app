@@ -5,13 +5,11 @@ const crypto = require("node:crypto");
 const {setGlobalOptions} = require("firebase-functions/v2");
 const {initializeApp} = require("firebase-admin/app");
 const {getAuth} = require("firebase-admin/auth");
-const {getStorage} = require("firebase-admin/storage");
-const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {
-  onDocumentCreated, onDocumentDeleted,
+  onDocumentCreated,
 } = require("firebase-functions/v2/firestore");
 const {
-  getFirestore, FieldValue, Timestamp,
+  getFirestore, FieldValue,
 } = require("firebase-admin/firestore");
 const logger = require("firebase-functions/logger");
 const {defineSecret} = require("firebase-functions/params");
@@ -733,6 +731,20 @@ exports.finishAccountDeletion = onDocumentCreated({
   } catch (error) {
     if (error.code !== "auth/user-not-found") throw error;
   }
+  for (;;) {
+    const cleared = await db.runTransaction(async (tx) => {
+      const devices = await tx.get(db
+          .collection("security_public_installations")
+          .where("ownerUid", "==", uid).limit(100));
+      for (const device of devices.docs) {
+        tx.delete(db.collection("security_public_token_owners")
+            .doc(device.get("tokenId")));
+        tx.delete(device.ref);
+      }
+      return devices.size;
+    });
+    if (cleared < 100) break;
+  }
   // An owner index is keyed by email hash. Only remove entries still
   // owned by this UID, including when an event is delivered twice.
   await db.runTransaction(async (tx) => {
@@ -1054,75 +1066,8 @@ exports.finishAdminPasswordRecovery = onRequest({
   }
 });
 
-// Expiring news: announcements without expiresAt remain published forever.
-// The UI hides expired items immediately, while this job deletes expired
-// Firestore documents at most a few minutes later. In each transaction we
-// re-read the document so a manager's recent edit is not accidentally lost.
-exports.deleteExpiredAnnouncements = onSchedule({
-  schedule: "every 5 minutes",
-  region: "us-central1",
-  timeZone: "Etc/UTC",
-  maxInstances: 1,
-}, async () => {
-  const now = Timestamp.now();
-  const expired = await db.collection("announcements")
-      .where("expiresAt", "<=", now)
-      .orderBy("expiresAt")
-      .limit(100).get();
-  let removed = 0;
-  for (const snapshot of expired.docs) {
-    try {
-      const didDelete = await db.runTransaction(async (tx) => {
-        const current = await tx.get(snapshot.ref);
-        if (!current.exists) return false;
-        const expiration = current.get("expiresAt");
-        if (!(expiration instanceof Timestamp) ||
-            expiration.toMillis() > Date.now()) {
-          return false;
-        }
-        tx.delete(snapshot.ref);
-        return true;
-      });
-      if (didDelete) removed += 1;
-    } catch (error) {
-      logger.error("Could not remove expired announcement", {
-        announcementId: snapshot.id,
-        code: error.code || "unknown",
-      });
-    }
-  }
-  logger.info("Expired announcement cleanup completed", {
-    scanned: expired.size,
-    removed: removed,
-  });
-});
-
-// Clean Storage on ANY announcement deletion (manual or scheduled).
-// Missing files are harmless; with retry enabled, transient errors are
-// retried instead of silently leaving an orphaned image.
-exports.cleanupDeletedAnnouncementImage = onDocumentDeleted({
-  document: "announcements/{announcementId}",
-  region: "me-west1", // Same region as this project's Firestore database.
-  retry: true,
-  maxInstances: 3,
-}, async (event) => {
-  const id = event.params.announcementId;
-  const path = event.data?.get("imagePath");
-  if (typeof path !== "string" ||
-      !path.startsWith(`announcements/${id}/images/`)) {
-    return;
-  }
-  try {
-    await getStorage().bucket("masjid-khalid-app.firebasestorage.app")
-        .file(path).delete({ignoreNotFound: true});
-  } catch (error) {
-    logger.error("Failed to delete announcement image", {
-      announcementId: id,
-      code: error.code || "unknown",
-    });
-    throw error;
-  }
-});
+const {makeAnnouncementVisibility} = require("./announcement_visibility");
+Object.assign(exports, makeAnnouncementVisibility({db, requireAdmin}));
 
 // Public course enrollment and strictly admin-only course administration.
 Object.assign(exports, require("./courses").makeCourseFunctions({
@@ -1138,32 +1083,6 @@ Object.assign(exports, require("./activities").makeActivityFunctions({
 Object.assign(exports, require("./homework").makeHomeworkFunctions({
   db, requireAdmin,
 }));
-
-// Automatic VISIBILITY expiration, never destructive deletion: preserves
-// participation records and permits the admin to re-publish later.
-exports.autoHideActivities = onSchedule({
-  schedule: "every 15 minutes",
-  region: "me-west1",
-  maxInstances: 1,
-}, async () => {
-  const activities = db.collection("activities");
-  let hidden = 0;
-  for (let pass = 0; pass < 10; pass++) {
-    const due = await activities.where("hideAt", "<=", Timestamp.now())
-        .limit(200).get();
-    if (due.empty) break;
-    const batch = db.batch();
-    for (const doc of due.docs) {
-      batch.update(doc.ref, {hideAt: null, isVisible: false,
-        autoHiddenAt: FieldValue.serverTimestamp()});
-      hidden++;
-    }
-    await batch.commit();
-    if (due.size < 200) break;
-  }
-  if (hidden) logger.info("Activities hidden at deadline", {hidden});
-});
-
 
 // Server-side publication notifications. Only a newly PUBLIC item triggers a
 // broadcast. Edits and hidden drafts do not notify devices.

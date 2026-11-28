@@ -10,18 +10,27 @@ service firebase.storage {
     }
 
     // Images attached to mosque announcements.
-    // Reading individual images is public because announcements are public.
+    // Hiding removes the public document and retires the old download URL.
     match /announcements/{announcementId}/images/{fileName} {
-      allow get: if true;
+      function canReadPublishedCover() {
+        let job = /databases/(default)/documents/security_announcement_cover_hides/$(announcementId);
+        return firestore.exists(/databases/(default)/documents/announcements/$(announcementId))
+          && (!firestore.exists(job) || firestore.get(job).data.path ==
+            'announcements/' + announcementId + '/images/' + fileName);
+      }
+      allow get: if canReadPublishedCover() || isAdmin();
       allow list: if false;
 
       // Only administrators can upload or replace images (maximum 5 MiB).
       allow create, update: if isAdmin()
+        && !firestore.exists(/databases/(default)/documents/security_announcement_cover_hides/$(announcementId))
         && request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
 
-      allow delete: if isAdmin();
+      // Cleanup checks the hide job and both announcement records together
+      // in the backend. This also protects against an older editor's DELETE.
+      allow delete: if false;
     }
 
     // Only administrators may upload images. Reading is allowed solely for

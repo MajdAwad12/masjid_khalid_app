@@ -1,5 +1,7 @@
 # Masjid Khalid release guides
 
+Use the [current coordinated Android and iOS rollout](PRODUCTION/APP-IMPROVEMENTS-ROLLOUT.md) for staging acceptance, the Firebase deployment order and replacement of the old Open Testing submission. The platform guides below cover signing and store procedures.
+
 Start with [SETUP.MD](SETUP.MD) for the complete sequence from checkout to public launch. Each store guide includes a build procedure, Arabic listing copy, privacy form answers, artwork, reviewer instructions, testing and production rollout.
 
 | Store | English instructions | Artwork |

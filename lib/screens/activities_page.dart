@@ -1,3 +1,4 @@
+import '../services/backend_release.dart';
 import '../services/registration_privacy.dart';
 import '../widgets/registration_privacy_actions.dart';
 
@@ -36,7 +37,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     super.initState();
     final base = FirebaseFirestore.instance.collection('activities');
     _stream = widget.isAdmin
-        ? base.snapshots()
+        ? base.snapshots(includeMetadataChanges: true)
         : base.where('isVisible', isEqualTo: true).snapshots();
     _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) setState(() {});
@@ -105,11 +106,17 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     );
     if (!mounted || submitted != true) return;
     _notice(
-      'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. تظهر الحالة في «تسجيلاتي» بعد تحقق الإدارة من المشارك والجهاز.',
+      upgradedFirebaseBackend
+          ? 'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. تظهر الحالة في «تسجيلاتي» بعد تحقق الإدارة من المشارك والجهاز.'
+          : 'استلمنا طلبك. للاستفسار عن حالته تواصل مع إدارة المسجد.',
     );
   }
 
   Future<void> _showMine() async {
+    if (!upgradedFirebaseBackend) {
+      _notice('للاستفسار عن حالة التسجيل تواصل مع إدارة المسجد.');
+      return;
+    }
     final deviceKey = await CourseNotificationsService.instance
         .existingDeviceKey();
     if (!mounted) return;
@@ -125,7 +132,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isAdmin) return _programs(null);
+    if (!widget.isAdmin || !upgradedFirebaseBackend) return _programs(null);
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _counts,
       builder: (context, snapshot) {
@@ -143,13 +150,17 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _stream,
       builder: (context, snapshot) {
+        final showCounts = widget.isAdmin &&
+            (!upgradedFirebaseBackend || counts != null) &&
+            snapshot.data?.metadata.isFromCache == false &&
+            snapshot.data?.metadata.hasPendingWrites == false;
         final items =
             snapshot.data?.docs
                 .map((doc) => ActivityItem.fromDocument(
                       doc,
-                      counts: counts == null ? null : counts[doc.id] ?? doc.data(),
+                      counts: showCounts ? (counts?[doc.id] ?? doc.data()) : null,
                     ))
-                .where((a) => widget.isAdmin || a.isPublic)
+                .where((a) => widget.isAdmin || a.isVisible)
                 .toList() ??
             <ActivityItem>[];
         items.sort((a, b) {
@@ -205,7 +216,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
                       child: _ActivityCard(
                         item: a,
                         isAdmin: widget.isAdmin,
-                        showCounts: counts != null,
+                        showCounts: showCounts,
                         onEdit: _deletingId == null ? () => _edit(a) : null,
                         onDelete: _deletingId == null
                             ? () => _deleteActivity(a)
@@ -272,7 +283,7 @@ class _ActivityCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final accent = MosquePalette.emerald;
-    final closed = item.registrationClosed || !item.isPublic;
+    final closed = item.registrationClosed || !item.isVisible;
     final full = item.isFull;
     return MosqueCardShell(
       accent: accent,
@@ -315,7 +326,7 @@ class _ActivityCard extends StatelessWidget {
                                     : 'نشاط مجتمعي',
                                 color: accent,
                               ),
-                              if (isAdmin && !item.isPublic)
+                              if (isAdmin && !item.isVisible)
                                 const MosqueTag(
                                   text: 'مخفية عن المستخدمين',
                                   color: Colors.blueGrey,
@@ -422,13 +433,6 @@ class _ActivityCard extends StatelessWidget {
                         'الأماكن المتبقية: ${item.remaining} من ${item.capacity}',
                     accent: accent,
                   ),
-                if (isAdmin && item.hideAt != null)
-                  MosqueMetaLine(
-                    icon: Icons.visibility_off_outlined,
-                    text:
-                        'الإخفاء التلقائي: ${ActivityItem.formatDate(item.hideAt!)}',
-                    accent: accent,
-                  ),
                 const SizedBox(height: 8),
                 MosqueTag(
                   text: full
@@ -483,16 +487,17 @@ class _ActivityCard extends StatelessWidget {
                           label: 'إدارة المسجلين',
                         ),
                       ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        flex: 3,
-                        child: _ActivityAdminAction(
-                          onPressed: onDelete,
-                          icon: Icons.delete_outline,
-                          label: 'حذف',
-                          isLoading: isDeleting,
+                      if (upgradedFirebaseBackend) const SizedBox(width: 5),
+                      if (upgradedFirebaseBackend)
+                        Expanded(
+                          flex: 3,
+                          child: _ActivityAdminAction(
+                            onPressed: onDelete,
+                            icon: Icons.delete_outline,
+                            label: 'حذف',
+                            isLoading: isDeleting,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ] else ...[
@@ -671,7 +676,9 @@ class _MyActivityRegistrationsDialogState
                       const SizedBox(height: 9),
                       MosqueTag(
                         color: color,
-                        text: status == 'withdrawn'
+                        text: e['removed'] == true
+                            ? 'تم حذفه'
+                            : status == 'withdrawn'
                             ? 'تم الانسحاب'
                             : status == 'accepted'
                             ? 'تم قبول الطلب'

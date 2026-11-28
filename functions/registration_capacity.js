@@ -29,8 +29,11 @@ async function changeSeats(tx, program, from, to, options = {}) {
   const roster = db.collection(kind + "_registrations")
       .where(kind + "Id", "==", program.id);
   const stored = await tx.get(ref);
-  const counts = stored.exists && !recount ? stored.data() :
+  let counts = stored.exists && !recount ? stored.data() :
     await rosterCounts(tx, roster);
+  if (states.includes(from) && !(counts[from + "Count"] > 0)) {
+    counts = await rosterCounts(tx, roster);
+  }
   if (!occupiesSeat(from) && occupiesSeat(to)) {
     const capacity = program.get("capacity");
     const occupied = counts.pendingCount + counts.acceptedCount;

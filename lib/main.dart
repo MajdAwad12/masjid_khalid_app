@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth/auth_gate.dart';
@@ -49,6 +50,7 @@ Future<void> main() async {
     await FirebaseAuth.instance.useAuthEmulator(host, 9099);
 
     FirebaseFirestore.instance.useFirestoreEmulator(host, 8080);
+    await FirebaseStorage.instance.useStorageEmulator(host, 9199);
 
     FirebaseFunctions.instanceFor(region: 'us-central1')
         .useFunctionsEmulator(host, 5001);
@@ -164,45 +166,128 @@ class _MainScreenState extends State<MainScreen> {
         child: IndexedStack(index: selectedIndex, children: pages),
       ),
 
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: selectedIndex,
-        type: BottomNavigationBarType.fixed,
-        selectedFontSize: 10,
-        unselectedFontSize: 9,
-        iconSize: 21,
-        showUnselectedLabels: true,
-        onTap: (index) {
-          setState(() {
-            selectedIndex = index;
-          });
-        },
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.home_outlined),
-            activeIcon: Icon(Icons.home_rounded),
-            label: 'الرئيسية',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.campaign_outlined),
-            label: 'آخر الأخبار',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.school_outlined),
-            label: 'الدورات',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.calendar_month_outlined),
-            label: 'الأنشطة والرحلات',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.menu_book_outlined),
-            label: 'الوظائف البيتية',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.settings_outlined),
-            label: 'الإعدادات',
-          ),
-        ],
+      bottomNavigationBar: MosqueNavigationBar(
+        selectedIndex: selectedIndex,
+        onSelected: (index) => setState(() => selectedIndex = index),
+      ),
+    );
+  }
+}
+
+class MosqueNavigationBar extends StatelessWidget {
+  const MosqueNavigationBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  static const destinations = [
+    ('الرئيسية', Icons.home_outlined),
+    ('آخر الأخبار', Icons.campaign_outlined),
+    ('الدورات', Icons.school_outlined),
+    ('الأنشطة والرحلات', Icons.calendar_month_outlined),
+    ('الوظائف البيتية', Icons.menu_book_outlined),
+    ('الإعدادات', Icons.settings_outlined),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.bottomNavigationBarTheme;
+    final style = DefaultTextStyle.of(context).style
+        .copyWith(fontSize: 14, fontWeight: FontWeight.w600, height: 1.35);
+    return Material(
+      color: colors.backgroundColor,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            double minWidth = 48;
+            for (final (label, _) in destinations) {
+              for (final word in label.split(' ')) {
+                final measure = TextPainter(
+                  text: TextSpan(text: word, style: style),
+                  textScaler: MediaQuery.textScalerOf(context),
+                  textDirection: TextDirection.rtl,
+                )..layout();
+                if (measure.width + 4 > minWidth) {
+                  minWidth = measure.width.ceilToDouble() + 4;
+                }
+                measure.dispose();
+              }
+            }
+            final columns = [6, 3, 2, 1].firstWhere(
+              (n) => constraints.maxWidth / n >= minWidth,
+              orElse: () => 1,
+            );
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (
+                  var start = 0;
+                  start < destinations.length;
+                  start += columns
+                )
+                  IntrinsicHeight(
+                    child: Row(
+                      textDirection: TextDirection.rtl,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = start; i < start + columns; i++)
+                          Expanded(
+                            child: Semantics(
+                              button: true,
+                              selected: selectedIndex == i,
+                              label: destinations[i].$1,
+                              child: InkWell(
+                                onTap: () => onSelected(i),
+                                child: ExcludeSemantics(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 8,
+                                      horizontal: 2,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.start,
+                                      children: [
+                                        Icon(
+                                          i == 0 && selectedIndex == 0
+                                              ? Icons.home_rounded
+                                              : destinations[i].$2,
+                                          size: 27,
+                                          color: i == selectedIndex
+                                              ? colors.selectedItemColor
+                                              : colors.unselectedItemColor,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          destinations[i].$1,
+                                          textAlign: TextAlign.center,
+                                          style: style.copyWith(
+                                            color: i == selectedIndex
+                                                ? colors.selectedItemColor
+                                                : colors.unselectedItemColor,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

@@ -43,8 +43,7 @@ class _CourseRegistrationDialogState extends State<CourseRegistrationDialog> {
             title: const Text('تعذر تفعيل الإشعارات'),
             content: const Text(
               'يمكنك إكمال التسجيل، لكن قد لا يصلك إشعار القبول أو الرفض. '
-              'يمكنك مراجعة حالة طلبك من "تسجيلاتي" في التطبيق، '
-              'أو التواصل مع إدارة المسجد.',
+              'للاستفسار عن حالة طلبك تواصل مع إدارة المسجد.',
             ),
             actions: [
               TextButton(

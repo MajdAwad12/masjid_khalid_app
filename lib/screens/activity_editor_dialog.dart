@@ -22,7 +22,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
   late final TextEditingController _capacity;
   DateTime? _departure;
   DateTime? _return;
-  DateTime? _hideAt;
   late String _kind;
   late String _registrationMode;
   late bool _isVisible;
@@ -43,7 +42,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
     _capacity = TextEditingController(text: item?.capacity?.toString() ?? '');
     _departure = item?.departureAt;
     _return = item?.returnAt;
-    _hideAt = item?.hideAt;
     _kind = item?.kind ?? 'trip';
     _registrationMode = item?.registrationMode ?? 'approval';
     _isVisible = item?.isVisible ?? true;
@@ -83,11 +81,7 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
   }
 
   Future<void> _selectDate(String field) async {
-    final current = field == 'departure'
-        ? _departure
-        : field == 'return'
-        ? _return
-        : _hideAt;
+    final current = field == 'departure' ? _departure : _return;
     final initial = current ?? DateTime.now().add(const Duration(days: 7));
     final date = await showDatePicker(
       context: context,
@@ -111,7 +105,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
     setState(() {
       if (field == 'departure') _departure = chosen;
       if (field == 'return') _return = chosen;
-      if (field == 'hide') _hideAt = chosen;
     });
   }
 
@@ -142,7 +135,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
                 : () => setState(() {
                     if (field == 'departure') _departure = null;
                     if (field == 'return') _return = null;
-                    if (field == 'hide') _hideAt = null;
                   }),
             icon: const Icon(Icons.close_rounded),
           ),
@@ -178,7 +170,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
         organizer: _organizer.text,
         departureAt: _departure,
         returnAt: _return,
-        hideAt: _hideAt,
         capacity: _capacity.text.trim().isEmpty
             ? null
             : int.parse(_capacity.text.trim()),
@@ -391,20 +382,6 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
                   secondary: const Icon(
                     Icons.visibility_outlined,
                     color: MosquePalette.emerald,
-                  ),
-                ),
-                const SizedBox(height: 7),
-                _dateControl(
-                  'hide',
-                  'إخفاء تلقائيًا في موعد',
-                  Icons.visibility_off_outlined,
-                  _hideAt,
-                ),
-                Text(
-                  'يُخفى النشاط في الموعد المحدد دون حذف بيانات المسجلين.',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12,
                   ),
                 ),
               ],

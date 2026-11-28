@@ -5,7 +5,7 @@ const {createRequire} = require("node:module");
 const {randomBytes} = require("node:crypto");
 const path = require("node:path");
 
-const projectId = "masjid-khalid-app";
+const projectId = process.env.GCLOUD_PROJECT || "masjid-khalid-app";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";

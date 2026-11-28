@@ -42,8 +42,7 @@ class _ActivityRegistrationDialogState
           builder: (ctx) => AlertDialog(
             title: const Text('تعذر تفعيل الإشعارات'),
             content: const Text(
-              'يمكنك التسجيل دون إشعارات، ثم متابعة'
-              ' حالة كل شخص من «تسجيلاتي» على هذا الجهاز.',
+              'يمكنك التسجيل دون إشعارات. للاستفسار عن حالة طلبك تواصل مع إدارة المسجد.',
             ),
             actions: [
               TextButton(

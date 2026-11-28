@@ -1,3 +1,5 @@
+import 'backend_release.dart';
+import 'public_installation.dart';
 import 'registration_privacy.dart';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -21,13 +23,13 @@ class ActivitiesService {
     required String location,
     required DateTime? departureAt,
     required DateTime? returnAt,
-    required DateTime? hideAt,
     required int? capacity,
     required String imagePath,
     required String registrationMode,
     required bool isOpen,
     required bool isVisible,
   }) async {
+    if (isVisible) await PublicInstallation.confirmPublisher();
     await _functions.httpsCallable('saveActivity').call({
       'activityId': id,
       'title': title.trim(),
@@ -37,7 +39,6 @@ class ActivitiesService {
       'location': location.trim(),
       'departureAtMs': departureAt?.millisecondsSinceEpoch,
       'returnAtMs': returnAt?.millisecondsSinceEpoch,
-      'hideAtMs': hideAt?.millisecondsSinceEpoch,
       'capacity': capacity,
       'imagePath': imagePath,
       'registrationMode': registrationMode,
@@ -88,13 +89,20 @@ class ActivitiesService {
     String activityId,
     String registrationId,
     String decision,
+    String expectedStatus,
   ) async {
+    if (decision == 'remove' && !upgradedFirebaseBackend) {
+      throw UnsupportedError(
+        'Administrative removal requires the upgraded backend.',
+      );
+    }
     final response = await _functions
         .httpsCallable('decideActivityRegistration')
         .call({
           'activityId': activityId,
           'registrationId': registrationId,
           'decision': decision,
+          if (upgradedFirebaseBackend) 'expectedStatus': expectedStatus,
         });
     return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }
@@ -128,7 +136,15 @@ class ActivitiesService {
         case 'resource-exhausted':
           return 'اكتمل العدد أو تجاوزت عدد المحاولات المسموح';
         case 'not-found':
-          return 'لم يتم العثور على النشاط أو التسجيل';
+          if (error.message == 'Registration not found.' ||
+              error.message == 'Registration unavailable.') {
+            return 'لم يعثر الخادم على التسجيل المرتبط بهذا البرنامج. حدّث القائمة.';
+          }
+          if (error.message == 'Activity not found.' ||
+              error.message == 'Activity missing.') {
+            return 'لم يتم العثور على النشاط. حدّث القائمة.';
+          }
+          return 'تعذر العثور على العملية المطلوبة في الخادم. تحقق من إصدار الخدمة.';
         case 'unavailable':
         case 'deadline-exceeded':
           return 'تعذر الاتصال بالخادم. حاول مرة أخرى';

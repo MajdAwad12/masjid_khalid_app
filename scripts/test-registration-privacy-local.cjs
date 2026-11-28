@@ -63,11 +63,28 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       {[field]:program.id,registrationId:ref.id,decision},auth);
     const fresh = () => randomBytes(32).toString('hex');
     const fixture = name => ({...data,fullName:name,deviceKey:fresh()});
-    const parentAtStart={title:'',isOpen:true,registrationMode:'automatic',
+    const initialFields={title:'',isOpen:true,registrationMode:'automatic',
       capacity:1,acceptedCount:1,pendingCount:0,rejectedCount:0};
     const sync=(deviceKey,fcmToken)=>call('sync'+kind+'DeviceToken',{deviceKey,fcmToken});
-    await program.set(parentAtStart);
+    await program.set(initialFields);
     try {
+      if (kind === 'Activity') {
+        // An old client can still send hideAtMs. Only the admin's visibility
+        // switch controls the save, including edits to historical records.
+        const payload = {activityId:program.id,title:'Manual visibility',kind:'trip',
+          registrationMode:'approval',isOpen:true,isVisible:true,hideAtMs:1};
+        assert.equal((await call('saveActivity',payload,token)).status,200);
+        assert.equal((await program.get()).get('hideAt'),undefined);
+        await program.update({hideAt:new Date(1)});
+        for (const isVisible of [false,true]) {
+          assert.equal((await call('saveActivity',{...payload,isVisible},token)).status,200);
+          const saved = await program.get();
+          assert.equal(saved.get('isVisible'),isVisible);
+          assert.equal(saved.get('hideAt').toMillis(),1);
+        }
+        await program.set({...initialFields,hideAt:new Date(1)});
+      }
+      const parentAtStart=(await program.get()).data();
       assert.ok((await submit(data)).status>=400,'missing visibility');
       await program.update({isVisible:false});
       assert.ok((await submit(data)).status>=400,'hidden program');
@@ -173,6 +190,43 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.equal(beforeVerify.get('deviceVerified'),false);
       assert.equal((await verifyKey(winner,winnerKey)).status,200);
       assert.equal((await lookup(winnerKey)).registrations[0].status,'accepted');
+      const decideFrom = (ref,decision,expectedStatus) => call('decide'+kind+'Registration',{
+        [field]:program.id,registrationId:ref.id,decision,expectedStatus
+      },token);
+      const removeApproved = () => decideFrom(winner,'remove','accepted');
+      const removals=await Promise.all([removeApproved(),removeApproved()]);
+      assert.equal(removals.filter(v=>v.body.result?.changed).length,1);
+      assert.equal((await lookup(winnerKey)).registrations[0].removed,true);
+      assert.equal((await winner.get()).get('status'),'withdrawn');
+      await counts(0,0,0);
+      assert.ok((await decide(winner,'accepted')).status>=400);
+
+      for (const action of ['rejected','remove']) {
+        const request=fixture('Pending '+action);
+        assert.deepEqual(await submit(request),acceptedResponse);
+        const pending=(await rows()).docs.find(doc=>doc.get('fullName')===request.fullName);
+        assert.equal((await decideFrom(pending.ref,action,'pending')).body.result.changed,true);
+        const result=await pending.ref.get();
+        assert.equal(result.get('status'),action==='remove'?'withdrawn':'rejected');
+        assert.equal(result.get('removed'),action==='remove');
+        await counts(0,0,action==='remove'?0:1);
+        await manage({...await prepare(pending.ref),action:'erase'});
+        await counts(0,0,0);
+      }
+      const pendingFixture=fixture('Removal Fixture');
+      assert.deepEqual(await submit(pendingFixture),acceptedResponse);
+      const pending=(await rows()).docs.find(doc=>doc.get('status')==='pending');
+      const transition=decision=>call('decide'+kind+'Registration',{
+        [field]:program.id,registrationId:pending.id,decision,expectedStatus:'pending'
+      },token);
+      const concurrent=await Promise.all([transition('remove'),transition('accepted')]);
+      assert.equal(concurrent.filter(v=>v.body.result?.changed).length,1);
+      if ((await pending.ref.get()).get('status')==='accepted') {
+        await counts(0,1,0);
+        await decide(pending.ref,'remove');
+      }
+      await counts(0,0,0);
+      await manage({...await prepare(pending.ref),action:'erase'});
       await inventory.update({acceptedCount:7});
       await manage({...await prepare(winner),action:'erase'});
       await counts(0,0,0);

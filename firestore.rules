@@ -15,27 +15,66 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    function validExpiration() {
+      return !('expiresAt' in request.resource.data)
+        || request.resource.data.expiresAt == null
+        || request.resource.data.expiresAt is timestamp;
+    }
+
+    function canManageAnnouncement(announcementId) {
+      return isAdmin() &&
+        !exists(/databases/$(database)/documents/security_announcement_cover_hides/$(announcementId));
+    }
+
+    // Installed builds list this entire collection. Hidden documents live
+    // separately, so direct reads and legacy queries have the same audience.
     match /announcements/{announcementId} {
       allow read: if true;
-      allow create, update: if isAdmin() && validExpiration();
-      allow delete: if isAdmin();
+      allow create: if canManageAnnouncement(announcementId) && validExpiration()
+        && request.resource.data.createdBy == request.auth.uid
+        && !request.resource.data.keys().hasAny(['restoredFromHidden', 'coverRotation'])
+        && !exists(/databases/$(database)/documents/hidden_announcements/$(announcementId));
+      allow update: if canManageAnnouncement(announcementId) && validExpiration()
+        && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['createdBy', 'restoredFromHidden', 'coverRotation'])
+        && !exists(/databases/$(database)/documents/hidden_announcements/$(announcementId));
+      allow delete: if canManageAnnouncement(announcementId);
+    }
 
-      function validExpiration() {
-        return !('expiresAt' in request.resource.data)
-          || request.resource.data.expiresAt == null
-          || request.resource.data.expiresAt is timestamp;
-      }
+    match /hidden_announcements/{announcementId} {
+      allow read: if isAdmin();
+      allow delete: if canManageAnnouncement(announcementId);
+      // Only the trusted visibility callable moves documents between collections.
+      allow create: if false;
+      allow update: if canManageAnnouncement(announcementId) && validExpiration()
+        && !('coverRotation' in resource.data)
+        && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['createdBy', 'restoredFromHidden', 'coverRotation'])
+        && !exists(/databases/$(database)/documents/announcements/$(announcementId));
+    }
+
+    match /security_announcement_cover_hides/{announcementId} {
+      allow read, write: if false;
     }
 
     // Public home card; only authenticated admins may change it.
     // Never allow clients to write arbitrary app settings.
     match /app_settings/{settingId} {
-      allow get: if settingId == 'home';
+      allow get: if settingId in ['home', 'support'];
       allow list: if false;
-      allow create, update: if settingId == 'home'
-        && isAdmin()
-        && validHomeCard();
+      allow create, update: if isAdmin() &&
+        ((settingId == 'home' && validHomeCard()) ||
+         (settingId == 'support' && validSupportContact()));
       allow delete: if false;
+
+      function validSupportContact() {
+        let contact = request.resource.data;
+        return contact.keys().hasOnly(['name', 'phone'])
+          && contact.keys().hasAll(['name', 'phone'])
+          && contact.name is string && contact.name.size() <= 80
+          && contact.name.matches('[^\\s\\p{Z}\\p{C}]([^\\p{C}]*[^\\s\\p{Z}\\p{C}])?')
+          && contact.phone is string && contact.phone.matches('[+]?[0-9]{7,15}');
+      }
 
       function validHomeCard() {
         return request.resource.data.keys().hasOnly([

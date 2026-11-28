@@ -243,14 +243,7 @@ class _AdminRecoveryEmailCardState extends State<AdminRecoveryEmailCard> {
               label: const Text('تحديث حالة التحقق'),
             ),
           ),
-          Text(
-            'لن يصبح البريد صالحًا لاستعادة كلمة المرور إلا بعد تأكيد الرابط '
-            'المرسل إليه. لا يتغير اسم المستخدم أو بريد Firebase الداخلي.',
-            style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
+
         ],
       ],
     );

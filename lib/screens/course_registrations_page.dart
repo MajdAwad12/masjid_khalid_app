@@ -1,3 +1,4 @@
+import '../services/backend_release.dart';
 import '../auth/auth_gate.dart';
 import '../widgets/registration_privacy_actions.dart';
 
@@ -39,10 +40,13 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
   Future<void> _ensureCounts() async {
     try {
       final doc = await FirebaseFirestore.instance
-          .collection('course_counts')
+          .collection(upgradedFirebaseBackend ? 'course_counts' : 'courses')
           .doc(widget.course.id)
-          .get();
-      if (!doc.exists) {
+          .get(const GetOptions(source: Source.server));
+      final missingCounts = upgradedFirebaseBackend
+          ? !doc.exists
+          : doc.exists && !(doc.data()?.containsKey('rejectedCount') ?? false);
+      if (missingCounts) {
         await CoursesService.reconcileCounts(widget.course.id);
       }
     } catch (_) {
@@ -81,17 +85,25 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
     }
   }
 
-  Future<void> _decide(String registrationId, String decision) async {
+  Future<void> _decide(
+    String registrationId,
+    String decision,
+    String expectedStatus,
+  ) async {
     if (_busyId != null) return;
-    final accept = decision == 'accepted';
+    final label = switch (decision) {
+      'accepted' => 'قبول',
+      'rejected' => 'رفض',
+      _ => 'حذف',
+    };
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(accept ? 'الموافقة على التسجيل' : 'رفض التسجيل'),
+        title: Text('$label التسجيل'),
         content: Text(
-          accept
-              ? 'هل تريد قبول أو إعادة قبول طلب التسجيل؟'
-              : 'هل تريد رفض الطلب وتحديث حالة صاحبه إلى مرفوض؟',
+          decision == 'remove'
+              ? 'ستُلغى المشاركة ويبقى التسجيل في السجل الإداري.'
+              : 'هل تريد تأكيد القرار؟',
         ),
         actions: [
           TextButton(
@@ -112,12 +124,12 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
         courseId: widget.course.id,
         registrationId: registrationId,
         decision: decision,
+        expectedStatus: expectedStatus,
       );
       _notice(
         notified
             ? 'تم حفظ القرار وطلب إرسال الإشعار'
-            : 'تم حفظ القرار، لكن تعذر إرسال الإشعار. '
-                  'يمكن للمستفيد مراجعة حالة الطلب من التطبيق.',
+            : 'تم حفظ القرار دون إرسال إشعار.',
       );
     } catch (error) {
       _notice(CoursesService.errorMessage(error));
@@ -335,7 +347,9 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
                                 runSpacing: 7,
                                 children: [
                                   CourseStatusBadge(
-                                    label: status == 'unverified'
+                                    label: data['removed'] == true
+                                        ? 'تم حذفه'
+                                        : status == 'unverified'
                                         ? 'بانتظار التحقق'
                                         : status == 'withdrawn'
                                         ? 'منسحب'
@@ -376,59 +390,39 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
                                 ),
                               ],
                               const SizedBox(height: 13),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  RegistrationPrivacyActions(
-                                    key: ValueKey(doc.id),
-                                    course: true,
-                                    parentId: widget.course.id,
-                                    registrationId: doc.id,
-                                    name: name,
-                                    needsVerification:
-                                        data['deviceKeyHash'] != null &&
-                                        data['deviceVerified'] != true,
-                                    withdrawn: status == 'withdrawn',
-                                  ),
-                                  if (status != 'accepted' &&
-                                      status != 'unverified' &&
-                                      status != 'withdrawn')
-                                    FilledButton.icon(
-                                      onPressed: _busyId == null
-                                          ? () => _decide(doc.id, 'accepted')
-                                          : null,
-                                      icon: const Icon(Icons.check_outlined),
-                                      label: const Text('قبول'),
-                                    ),
-                                  if (status != 'rejected' &&
-                                      status != 'unverified' &&
-                                      status != 'withdrawn')
-                                    OutlinedButton.icon(
-                                      onPressed: _busyId == null
-                                          ? () => _decide(doc.id, 'rejected')
-                                          : null,
-                                      icon: const Icon(Icons.close_outlined),
-                                      label: const Text('رفض'),
-                                    ),
-                                  if ([
-                                        'accepted',
-                                        'rejected',
-                                        'withdrawn',
-                                      ].contains(status) &&
-                                      data['notificationState'] != 'sent' &&
-                                      data['fcmToken'] is String &&
-                                      (data['fcmToken'] as String).isNotEmpty)
-                                    TextButton.icon(
-                                      onPressed: _busyId == null
-                                          ? () => _resend(doc.id)
-                                          : null,
-                                      icon: const Icon(
-                                        Icons.notifications_outlined,
-                                      ),
-                                      label: const Text('إعادة إرسال الإشعار'),
-                                    ),
-                                ],
+                              ParticipantDecisionButtons(
+                                status: status,
+                                removed: data['removed'] == true,
+                                onDecision: _busyId == null
+                                    ? (decision) =>
+                                          _decide(doc.id, decision, status)
+                                    : null,
+                                privacy: RegistrationPrivacyActions(
+                                  key: ValueKey(doc.id),
+                                  course: true,
+                                  parentId: widget.course.id,
+                                  registrationId: doc.id,
+                                  name: name,
+                                  needsVerification:
+                                      data['deviceKeyHash'] != null &&
+                                      data['deviceVerified'] != true,
+                                  withdrawn:
+                                      status == 'withdrawn' ||
+                                      data['removed'] == true,
+                                  onResend:
+                                      [
+                                            'accepted',
+                                            'rejected',
+                                            if (upgradedFirebaseBackend) 'withdrawn',
+                                          ].contains(status) &&
+                                          data['notificationState'] != 'sent' &&
+                                          (data['fcmToken'] ?? '')
+                                              .toString()
+                                              .isNotEmpty &&
+                                          _busyId == null
+                                      ? () => _resend(doc.id)
+                                      : null,
+                                ),
                               ),
                               if (busy)
                                 const LinearProgressIndicator(minHeight: 2),

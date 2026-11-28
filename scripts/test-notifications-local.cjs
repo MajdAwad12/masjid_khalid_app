@@ -38,7 +38,7 @@ Module._load=originalLoad;
 class Database {
   constructor(){this.tables = new Map();}
   table(name){if(!this.tables.has(name))this.tables.set(name,new Map());return this.tables.get(name);}
-  ref(name,id){return {id, name, db:this, get:async()=>this.snapshot(name,id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
+  ref(name,id){return {id, name, db:this, collection:child=>this.collection(name+"/"+id+"/"+child), get:async()=>this.snapshot(name,id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
   snapshot(name,id){const value=this.table(name).get(id);return {
     exists:value!==undefined,id,ref:this.ref(name,id),get:(key)=>value?.[key],
     data:()=>value?{...value}:undefined,
@@ -63,6 +63,8 @@ class Database {
   async runTransaction(fn){const tx={
     get:async(ref)=>this.snapshot(ref.name,ref.id),
     update:(ref,values)=>Object.assign(this.table(ref.name).get(ref.id),values),
+    delete:ref=>this.table(ref.name).delete(ref.id),
+    set:(ref,values)=>this.table(ref.name).set(ref.id,{...values}),
     create:(ref,values)=>this.table(ref.name).set(ref.id,{...values}),
   };return fn(tx);}
 }
@@ -168,58 +170,118 @@ async function testDecisionRecovery(kind){
   await worker.handle(event);
   assert.equal(delivered.at(-1).token,rotated);
   assert.equal(delivered.length,noExtra+2);
+  for (const from of ['pending','accepted']) {
+    Object.assign(row,{status:'withdrawn',removed:true,removedFrom:from,deviceVerified:true,notificationState:'ready',notificationAttempts:0});
+    await worker.handle(event);
+    assert.match(delivered.at(-1).notification.body,from==='accepted'? /أُلغيت المشاركة/ : /أُزيل الطلب/);
+    assert.equal(delivered.at(-1).data.type,'registration_update');
+  }
   console.log(`PASS ${kind}: generic payload, preverification and automatic delivery, rotation, invalidation, bounded retries, interrupted sends and deduplication`);
 }
 
 async function testPublic(){
-  const db=new Database();
-  const fns=publicPush.makePublicNotificationFunctions({db});
-  assert.equal(Object.keys(fns).length,4);
-  for(const [name,kind] of Object.entries({notifyNewAnnouncement:'announcements',notifyNewCourse:'courses',
-      notifyNewActivity:'activities',notifyNewHomework:'homework'})){
-    const f=fns[name];
-    assert.equal(f.opts.document,`${kind}/{itemId}`);
-    assert.equal(f.opts.region,'us-central1');
-    const record={title:`Test ${kind}`,isVisible:true};
-    const event={params:{itemId:'T12345678901'},data:{before:{exists:false},
-      after:{exists:true,data:()=>record}}};
-    const before=delivered.length;
-    await f.handle(event);
-    assert.equal(delivered.length,before+1);
-    assert.equal(delivered.at(-1).topic,publicPush.PUBLIC_TOPIC);
-    await f.handle(event);
-    assert.equal(delivered.length,before+1,'duplicate event should not re-send');
+  const db = new Database();
+  const fns = publicPush.makePublicNotificationFunctions({db});
+  const keys = Array.from({length:8},()=>crypto.randomBytes(32).toString('hex'));
+  const tokens = keys.map(key=>'device:'+key);
+  const sync = (i,uid,token=tokens[i],extra={}) => fns.syncPublicInstallation.handle({
+    rawRequest:{ip:"127.0.0.1"}, auth:uid ? {uid,token:{admin:true}} : null, data:{deviceKey:keys[i],token,...extra}
+  });
+  for (const uid of ['A','B','C']) db.table('users').set(uid,{role:'admin'});
+  await sync(0,'A'); await sync(1,null); await sync(2,'B'); await sync(3,'C');
+  await sync(4,null, tokens[4], {ownerUid:'A'});
+  await sync(5,null); await sync(5,null,null);
+  await assert.rejects(sync(6,null,tokens[0]));
+  await assert.rejects(sync(6,'deactivated'));
+  await assert.rejects(sync(6,null,''));
+  let sequence=0;
+  function event(kind, record, previous, id='post'+(++sequence)) {
+    db.table(kind).set(id,record);
+    return {id:'event'+sequence,params:{itemId:id},data:{
+      before:{data:()=>previous},after:{data:()=>record,updateTime:new Timestamp(Date.now())}
+    }};
   }
-  let attempts=0;
-  const transientSend=async()=>{
-    attempts++;
-    if(attempts<3){const e=new Error('temporary failure');e.code='messaging/server-unavailable';throw e;}
-    return 'recovered-message-id';
-  };
-  const recovered=await publicPush.publishOnce(db,'announcements','RETRY12345678',
-    {title:'Retry test'},transientSend);
-  assert.equal(recovered,true);
-  assert.equal(attempts,3);
-  assert.equal(db.snapshot('security_public_notification_deliveries',
-    'announcements_RETRY12345678').get('state'),'sent');
-  let permanentAttempts=0;
-  const permanentFailure=async()=>{
-    permanentAttempts++;
-    const e=new Error('invalid argument');e.code='messaging/invalid-argument';throw e;
-  };
-  const permanent=await publicPush.publishOnce(db,'announcements','BAD12345678',
-    {title:'Invalid test'},permanentFailure);
-  assert.equal(permanent,false);
-  assert.equal(permanentAttempts,1);
-  assert.equal(db.snapshot('security_public_notification_deliveries',
-    'announcements_BAD12345678').get('state'),'failed');
-  const ledger=db.table('security_public_notification_deliveries');
-  ledger.set('courses_interrupted',{state:'reserved',leaseUntil:0,attempts:1});
-  assert.equal(await publicPush.publishOnce(db,'courses','interrupted',{title:'A'},async()=>'ok'),true);
-  ledger.set('courses_unknown',{state:'dispatching',leaseUntil:0});
-  assert.equal(await publicPush.publishOnce(db,'courses','unknown',{title:'A'},async()=>assert.fail()),false);
-  assert.equal(ledger.get('courses_unknown').state,'uncertain');
-  console.log('PASS public: 4 triggers, dedupe, transient retries, permanent failure');
+  await fns.syncPublicInstallation.handle({auth:{uid:'A',token:{admin:true}},
+    data:{deviceKey:keys[1],bindPublisher:true}});
+  await assert.rejects(fns.syncPublicInstallation.handle({data:{deviceKey:keys[0],bindPublisher:true}}));
+  await assert.rejects(sync(5,null,tokens[0]));
+  const published={title:'private name 12345678',isVisible:true,createdBy:'A'};
+  for(const [name,kind] of Object.entries({notifyNewAnnouncement:'announcements',notifyNewCourse:'courses',
+    notifyNewActivity:'activities',notifyNewHomework:'homework'})){
+    const fn=fns[name], e=event(kind,published);
+    const start=delivered.length;
+    await fn.handle(e); await fn.handle(e);
+    const sends=delivered.slice(start);
+    assert.deepEqual(sends.map(m=>m.token).sort(),[tokens[2],tokens[3],tokens[4]].sort());
+    assert.ok(sends.every(m=>!JSON.stringify(m.notification).includes(published.title)));
+    await fn.handle(event(kind,{...published,title:'edited'},published,e.params.itemId));
+    assert.equal(delivered.length,start+3);
+  }
+  const lessonStart=delivered.length;
+  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,kind:'recordedLesson',recordingUrl:'https://example.invalid/lesson'}));
+  assert.equal(delivered.length,lessonStart+3);
+  assert.equal(delivered.at(-1).data.kind,'recordedLesson');
+  assert.equal(delivered.at(-1).notification.title,'درس مسجّل جديد');
+  await sync(1,null); // signed-out shared device becomes eligible again
+  const rotated='rotation:'+keys[2];
+  await sync(2,'B',rotated);
+  const start=delivered.length;
+  const publishedDraft=event('courses',{...published,updatedBy:'B'},{isVisible:false});
+  failNext='messaging/server-unavailable';
+  await assert.rejects(fns.notifyNewCourse.handle(publishedDraft));
+  await fns.notifyNewCourse.handle(publishedDraft);
+  await fns.notifyNewCourse.handle(publishedDraft);
+  assert.deepEqual(delivered.slice(start).map(m=>m.token).sort(),
+    [tokens[0],tokens[1],tokens[3],tokens[4]].sort());
+  for (const [kind, name, legacy] of [
+    ['announcements','notifyNewAnnouncement',{expiresAt:new Timestamp(1)}],
+    ['activities','notifyNewActivity',{hideAt:new Timestamp(1)}],
+    ['courses','notifyNewCourse',{startAt:new Timestamp(1)}],
+  ]) {
+    const before = delivered.length;
+    await fns[name].handle(event(kind,{...published,...legacy}));
+    assert.ok(delivered.length > before,kind+' remains published with a past date');
+  }
+  const unchanged=delivered.length;
+  await fns.notifyNewActivity.handle(event('activities',published,
+    {...published,hideAt:new Timestamp(1)}));
+  await fns.notifyNewActivity.handle(event('activities',
+    {...published,isVisible:false,hideAt:new Timestamp(1)}));
+  await fns.notifyNewHomework.handle(event('homework',{...published,isVisible:false}));
+  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,restoredFromHidden:true}));
+  await fns.notifyNewAnnouncement.handle(event('announcements',{title:'unknown actor'}));
+  await fns.notifyNewAnnouncement.handle(event('announcements',published,{...published,expiresAt:new Timestamp(1)}));
+  const delayed=event('announcements',published);
+  db.table('announcements').delete(delayed.params.itemId);
+  await fns.notifyNewAnnouncement.handle(delayed);
+  assert.equal(delivered.length,unchanged);
+  const beforeInvalid=db.table('security_public_installations').size;
+  failNext='messaging/registration-token-not-registered';
+  await fns.notifyNewAnnouncement.handle(event('announcements',published));
+  assert.equal(db.table('security_public_installations').size,beforeInvalid-1);
+  const table=db.table('security_public_installations');
+  const hash=key=>crypto.createHash('sha256').update('publication:'+key).digest('hex');
+  await sync(6,null);
+  table.get(hash(keys[6])).touched=0;
+  await sync(7,null);
+  delete table.get(hash(keys[7])).ownerUid;
+  const late=event('announcements',published);
+  for(let i=0;i<45;i++){
+    const deviceKey=crypto.randomBytes(32).toString('hex');
+    await fns.syncPublicInstallation.handle({rawRequest:{ip:'127.0.0.1'},data:{deviceKey,token:'page:'+deviceKey}});
+    table.get(hash(deviceKey)).enrolled=late.data.after.updateTime.toMillis()+100;
+  }
+  const checkpoint=delivered.length;
+  await fns.notifyNewAnnouncement.handle(late);
+  assert.ok(delivered.slice(checkpoint).every(msg=>!msg.token.startsWith('page:') && ![tokens[6],tokens[7]].includes(msg.token)));
+  assert.ok(!table.has(hash(keys[6])));
+  const freshPage=event('announcements',published);
+  freshPage.data.after.updateTime=new Timestamp(Date.now()+500);
+  const beforePages=delivered.length;
+  await fns.notifyNewAnnouncement.handle(freshPage);
+  await fns.notifyNewAnnouncement.handle(freshPage);
+  assert.equal(delivered.slice(beforePages).filter(msg=>msg.token.startsWith('page:')).length,45);
+  console.log('PASS five publication types: anonymous and other admins, two publisher devices, auth changes, rotation, invalidation, retry, draft/edit/restore suppression, legacy expiry ignored');
 }
 (async()=>{await testDecisionRecovery('course');await testDecisionRecovery('activity');await testPublic();
   console.log('PASS: all notification logic mocks (no real Firebase or device delivery).');

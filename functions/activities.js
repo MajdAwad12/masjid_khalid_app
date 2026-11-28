@@ -9,7 +9,8 @@ const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
 const {deleteLinkedRegistrations} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
-const {staffRegistrationAction, verificationReference, verifiedPage, syncPage,
+const {applyParticipantDecision, staffRegistrationAction,
+  verificationReference, verifiedPage, syncPage,
   newDecision, deliverDecision, retryDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
@@ -17,7 +18,6 @@ const {countsRef, changeSeats, unverifiedDevice, initialRegistration,
   installationAllowance} =
     require("./registration_capacity");
 const logger = require("firebase-functions/logger");
-const states = new Set(["pending", "accepted", "rejected"]);
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
 const requireId = (v) => {
   if (typeof v !== "string" || !/^[a-zA-Z0-9]{10,40}$/.test(v)) {
@@ -94,7 +94,6 @@ const parseActivity = (d, id) => {
   }
   const departureAt = dateField(d.departureAtMs);
   const returnAt = dateField(d.returnAtMs);
-  const hideAt = dateField(d.hideAtMs);
   if (departureAt && returnAt && returnAt.toMillis() < departureAt.toMillis()) {
     throw new HttpsError("invalid-argument", "Return is before departure.");
   }
@@ -110,10 +109,10 @@ const parseActivity = (d, id) => {
     organizer: textField(d.organizer, "organizer", 100),
     location: textField(d.location, "location", 160),
     departureAt, returnAt,
-    hideAt, capacity, imagePath,
+    capacity, imagePath,
     registrationMode: d.registrationMode,
     isOpen: d.isOpen,
-    isVisible: d.isVisible && (!hideAt || hideAt.toMillis() > Date.now()),
+    isVisible: d.isVisible,
   };
 };
 
@@ -233,8 +232,6 @@ function makeActivityFunctions({db, requireAdmin}) {
 
             if (!act.exists || act.get("isVisible") !== true ||
                 act.get("isOpen") !== true ||
-                (act.get("hideAt") instanceof Timestamp &&
-                  act.get("hideAt").toMillis() <= Date.now()) ||
                 (act.get("departureAt") instanceof Timestamp &&
                   act.get("departureAt").toMillis() <= Date.now())) {
               throw new HttpsError(
@@ -271,7 +268,7 @@ function makeActivityFunctions({db, requireAdmin}) {
         const [act, old] = await Promise.all([tx.get(actRef), tx.get(regRef)]);
         if (!act.exists) throw new HttpsError("not-found", "Activity missing.");
         const before = old.exists ? old.get("status") : null;
-        if (before === "accepted") {
+        if (before === "accepted" || old.get("removed") === true) {
           throw new HttpsError("already-exists", "Already accepted.");
         }
         await changeSeats(tx, act, before, "accepted",
@@ -301,7 +298,7 @@ function makeActivityFunctions({db, requireAdmin}) {
       const id = requireId(req.data?.activityId);
       const regId = requireRegId(req.data?.registrationId);
       const status = req.data?.decision;
-      if (!["accepted", "rejected"].includes(status)) {
+      if (!["accepted", "rejected", "remove"].includes(status)) {
         throw new HttpsError("invalid-argument", "Invalid decision.");
       }
       const actRef = activities.doc(id);
@@ -311,17 +308,9 @@ function makeActivityFunctions({db, requireAdmin}) {
         if (!act.exists || !reg.exists || reg.get("activityId") !== id) {
           throw new HttpsError("not-found", "Registration not found.");
         }
-        const old = reg.get("status");
-        if (!states.has(old)) {
-          throw new HttpsError("failed-precondition", "Invalid state.");
-        }
-        if (old === status) return {changed: false, reg: reg.data()};
-        await changeSeats(tx, act, old, status,
-            {device: unverifiedDevice(reg)});
-        tx.update(regRef, {status, decidedBy: uid,
-          decidedAt: FieldValue.serverTimestamp(),
-          ...newDecision()});
-        return {changed: true, reg: {...reg.data(), status}};
+        const changed = await applyParticipantDecision(tx, act, reg,
+            status, uid, req.data?.expectedStatus);
+        return {changed};
       });
       const notified = result.changed && await deliverDecision(db, regRef);
       return {changed: result.changed, notified};
@@ -346,7 +335,7 @@ function makeActivityFunctions({db, requireAdmin}) {
               activityTitle: titles.get(doc.get("activityId")) ||
               doc.get("activityTitle") || "",
               fullName: doc.get("fullName") || "",
-              status: doc.get("status"),
+              status: doc.get("status"), removed: doc.get("removed") === true,
             }))};
         }),
     syncActivityDeviceToken: onCall({region: "us-central1", maxInstances: 10,

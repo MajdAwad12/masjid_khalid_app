@@ -1,3 +1,5 @@
+import 'backend_release.dart';
+import 'public_installation.dart';
 import 'registration_privacy.dart';
 
 import 'package:cloud_functions/cloud_functions.dart';
@@ -23,6 +25,7 @@ class CoursesService {
     required bool isOpen,
     required bool isVisible,
   }) async {
+    if (isVisible) await PublicInstallation.confirmPublisher();
     final response = await _functions.httpsCallable('saveCourse').call({
       if (existing != null) 'courseId': existing.id,
       'title': title.trim(),
@@ -90,13 +93,20 @@ class CoursesService {
     required String courseId,
     required String registrationId,
     required String decision,
+    required String expectedStatus,
   }) async {
+    if (decision == 'remove' && !upgradedFirebaseBackend) {
+      throw UnsupportedError(
+        'Administrative removal requires the upgraded backend.',
+      );
+    }
     final response = await _functions
         .httpsCallable('decideCourseRegistration')
         .call({
           'courseId': courseId,
           'registrationId': registrationId,
           'decision': decision,
+          if (upgradedFirebaseBackend) 'expectedStatus': expectedStatus,
         });
     return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }
@@ -143,7 +153,14 @@ class CoursesService {
         case 'resource-exhausted':
           return 'الدورة مكتملة العدد أو تجاوزت عدد المحاولات المسموح';
         case 'not-found':
-          return 'لم يتم العثور على الدورة أو التسجيل';
+          if (error.message == 'Registration not found.' ||
+              error.message == 'Registration unavailable.') {
+            return 'لم يعثر الخادم على التسجيل المرتبط بهذا البرنامج. حدّث القائمة.';
+          }
+          if (error.message == 'Course not found.') {
+            return 'لم يتم العثور على الدورة. حدّث القائمة.';
+          }
+          return 'تعذر العثور على العملية المطلوبة في الخادم. تحقق من إصدار الخدمة.';
         case 'unavailable':
         case 'deadline-exceeded':
           return 'تعذر الاتصال بالخادم، حاول مرة أخرى';

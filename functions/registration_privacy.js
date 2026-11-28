@@ -26,7 +26,8 @@ function newDecision() {
 function canNotify(doc) {
   return doc.exists && Boolean(doc.get("deviceKeyHash")) &&
     finalStates.includes(doc.get("status")) &&
-    (doc.get("status") !== "withdrawn" || doc.get("deviceVerified") === true) &&
+    (doc.get("status") !== "withdrawn" || doc.get("removed") === true ||
+    doc.get("deviceVerified") === true) &&
     (doc.get("decidedBy") !== "automatic" ||
     doc.get("notifyAutomatic") === true);
 }
@@ -67,7 +68,8 @@ async function deliverDecision(db, ref) {
     tx.update(ref, {notificationAttemptId: attemptId,
       notificationAttempts: attempts + 1, notificationState: "reserved",
       notificationStartedMs: Date.now()});
-    return {attemptId, token};
+    return {attemptId, token, removedFrom: doc.get("deviceVerified") ?
+      doc.get("removedFrom") : null};
   });
   if (!claim || claim.sent) return Boolean(claim?.sent);
   const dispatch = await db.runTransaction(async (tx) => {
@@ -88,7 +90,10 @@ async function deliverDecision(db, ref) {
   try {
     await getMessaging().send({token: claim.token,
       notification: {title: "لديك تحديث جديد",
-        body: "افتح التطبيق للاطلاع على التحديث."},
+        body: claim.removedFrom === "accepted" ?
+          "أُلغيت المشاركة. افتح التطبيق لمراجعة التحديث." :
+          claim.removedFrom ? "أُزيل الطلب. افتح التطبيق لمراجعة التحديث." :
+          "افتح التطبيق للاطلاع على التحديث."},
       data: {type: "registration_update"},
       android: {priority: "high"}, apns: {payload: {aps: {sound: "default"}}},
     });
@@ -215,6 +220,32 @@ async function syncPage(db, collection, keyHash, token) {
   return {synced: true};
 }
 
+// "withdrawn" is understood by installed clients and occupies no seat.
+async function applyParticipantDecision(tx, program, row, decision, uid,
+    expectedStatus) {
+  const old = row.get("status");
+  const removing = decision === "remove";
+  if (row.get("removed") === true) {
+    if (removing) return false;
+    throw new HttpsError("failed-precondition", "Registration removed.");
+  }
+  if (expectedStatus !== undefined && old !== expectedStatus) {
+    throw new HttpsError("failed-precondition", "Registration changed.");
+  }
+  if ((!counted.includes(old) && !(removing && old === "unverified")) ||
+      (!removing && expectedStatus !== undefined && old !== "pending")) {
+    throw new HttpsError("failed-precondition", "Invalid state.");
+  }
+  if (!removing && old === decision) return false;
+  const next = removing ? "withdrawn" : decision;
+  await changeSeats(tx, program, old, next,
+      {device: row.get("deviceVerified") ? null : row.get("deviceKeyHash")});
+  tx.update(row.ref, {status: next, removed: removing,
+    ...(removing ? {removedFrom: old} : {}), decidedBy: uid, updatedBy: uid,
+    decidedAt: FieldValue.serverTimestamp(), ...newDecision()});
+  return true;
+}
+
 function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
   return onCall({region: "us-central1", maxInstances: 10}, async (req) => {
     const uid = await requireAdmin(req);
@@ -266,11 +297,10 @@ function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
       const values = {deviceVerified: true, verifiedBy: uid,
         verifiedAt: FieldValue.serverTimestamp()};
       if (old === "unverified") {
-        const deadlines = kind === "course" ? ["startAt"] :
-          ["departureAt", "hideAt"];
+        const dateField = kind === "course" ? "startAt" : "departureAt";
         if (program.get("isVisible") !== true ||
-            program.get("isOpen") !== true || deadlines.some((name) =>
-          program.get(name)?.toMillis?.() <= Date.now())) {
+            program.get("isOpen") !== true ||
+            program.get(dateField)?.toMillis?.() <= Date.now()) {
           throw new HttpsError("failed-precondition", "Registration closed.");
         }
         const automatic = program.get("registrationMode") === "automatic";
@@ -290,6 +320,7 @@ function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
   });
 }
 
-module.exports = {staffRegistrationAction, verificationReference, verifiedPage,
+module.exports = {applyParticipantDecision, staffRegistrationAction,
+  verificationReference, verifiedPage,
   syncPage, newDecision, deliverDecision, retryDecision,
   recoverDecisionUpdates, recoverDecisionCreates};

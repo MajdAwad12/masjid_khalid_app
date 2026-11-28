@@ -1,3 +1,5 @@
+import '../services/backend_release.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../services/registration_privacy.dart';
@@ -93,8 +95,10 @@ class RegistrationPrivacyActions extends StatefulWidget {
     required this.registrationId,
     required this.needsVerification,
     required this.withdrawn,
+    this.onResend,
     required this.name,
   });
+  final VoidCallback? onResend;
   final bool course;
   final String parentId;
   final String registrationId;
@@ -157,22 +161,90 @@ class _RegistrationPrivacyState extends State<RegistrationPrivacyActions> {
   }
 
   @override
+  Widget build(BuildContext context) {
+    if (!upgradedFirebaseBackend && widget.onResend == null) {
+      return const SizedBox.shrink();
+    }
+    return PopupMenuButton<String>(
+      tooltip: 'الخصوصية وخيارات التسجيل',
+      enabled: !busy,
+      onSelected: (action) {
+        if (action == 'resend') {
+          widget.onResend?.call();
+        } else {
+          act(action, switch (action) {
+            'verify' => 'تأكيد التحقق',
+            'withdraw' => 'تسجيل الانسحاب',
+            _ => 'محو بيانات التسجيل',
+          });
+        }
+      },
+      itemBuilder: (_) => [
+        if (upgradedFirebaseBackend && widget.needsVerification)
+          const PopupMenuItem(
+            value: 'verify',
+            child: Text('التحقق من المشارك والجهاز'),
+          ),
+        if (upgradedFirebaseBackend && !widget.withdrawn)
+          const PopupMenuItem(value: 'withdraw', child: Text('تسجيل الانسحاب')),
+        if (upgradedFirebaseBackend)
+          const PopupMenuItem(
+            value: 'erase',
+            child: Text('محو بيانات التسجيل'),
+          ),
+        if (widget.onResend != null)
+          const PopupMenuItem(
+            value: 'resend',
+            child: Text('إعادة إرسال الإشعار'),
+          ),
+      ],
+    );
+  }
+}
+
+class ParticipantDecisionButtons extends StatelessWidget {
+  const ParticipantDecisionButtons({
+    super.key,
+    required this.status,
+    required this.removed,
+    required this.onDecision,
+    required this.privacy,
+  });
+  final String status;
+  final bool removed;
+  final ValueChanged<String>? onDecision;
+  final Widget privacy;
+  @override
   Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      if (widget.needsVerification)
-        TextButton(
-          onPressed: busy ? null : () => act('verify', 'تأكيد التحقق'),
-          child: const Text('التحقق من المشارك والجهاز'),
+      if (!removed &&
+          (status == 'pending' ||
+              (!upgradedFirebaseBackend && status == 'rejected')))
+        FilledButton.icon(
+          onPressed: onDecision == null ? null : () => onDecision!('accepted'),
+          icon: const Icon(Icons.check),
+          label: const Text('قبول'),
         ),
-      if (!widget.withdrawn)
-        TextButton(
-          onPressed: busy ? null : () => act('withdraw', 'تسجيل الانسحاب'),
-          child: const Text('تسجيل الانسحاب'),
+      if (!removed &&
+          (status == 'pending' ||
+              (!upgradedFirebaseBackend && status == 'accepted')))
+        OutlinedButton.icon(
+          onPressed: onDecision == null ? null : () => onDecision!('rejected'),
+          icon: const Icon(Icons.close),
+          label: const Text('رفض'),
         ),
-      TextButton(
-        onPressed: busy ? null : () => act('erase', 'محو بيانات التسجيل'),
-        child: const Text('محو بيانات التسجيل'),
-      ),
+      if (upgradedFirebaseBackend &&
+          !removed &&
+          ['pending', 'accepted', 'rejected', 'unverified'].contains(status))
+        OutlinedButton.icon(
+          onPressed: onDecision == null ? null : () => onDecision!('remove'),
+          icon: const Icon(Icons.person_remove_outlined),
+          label: const Text('حذف'),
+        ),
+      privacy,
     ],
   );
 }

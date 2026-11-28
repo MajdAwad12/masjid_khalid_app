@@ -1,3 +1,4 @@
+import '../services/backend_release.dart';
 import '../auth/auth_gate.dart';
 import '../widgets/registration_privacy_actions.dart';
 
@@ -58,15 +59,25 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
     }
   }
 
-  Future<void> _decide(String id, String name, String status) async {
+  Future<void> _decide(
+    String id,
+    String decision,
+    String expectedStatus,
+  ) async {
     if (_busy != null) return;
+    final label = switch (decision) {
+      'accepted' => 'قبول',
+      'rejected' => 'رفض',
+      _ => 'حذف',
+    };
     final approved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(status == 'accepted' ? 'قبول التسجيل' : 'رفض التسجيل'),
+        title: Text('$label التسجيل'),
         content: Text(
-          'تغيير حالة طلب "$name" إلى '
-          '${status == 'accepted' ? 'مقبول' : 'مرفوض'}؟',
+          decision == 'remove'
+              ? 'ستُلغى المشاركة ويبقى التسجيل في السجل الإداري.'
+              : 'هل تريد تأكيد القرار؟',
         ),
         actions: [
           TextButton(
@@ -86,12 +97,13 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
       final notified = await ActivitiesService.decide(
         widget.activity.id,
         id,
-        status,
+        decision,
+        expectedStatus,
       );
       _notice(
         notified
             ? 'تم حفظ القرار وطلب إرسال الإشعار'
-            : 'تم حفظ القرار. يمكن للمشارك مراجعة الحالة من تسجيلاتي.',
+            : 'تم حفظ القرار دون إرسال إشعار.',
       );
     } catch (e) {
       _notice(ActivitiesService.error(e));
@@ -242,7 +254,9 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
                                 ],
                                 const SizedBox(height: 10),
                                 MosqueTag(
-                                  text: status == 'unverified'
+                                  text: d['removed'] == true
+                                      ? 'تم حذفه'
+                                      : status == 'unverified'
                                       ? 'بانتظار التحقق'
                                       : status == 'withdrawn'
                                       ? 'منسحب'
@@ -254,70 +268,39 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
                                   color: color,
                                 ),
                                 const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 9,
-                                  runSpacing: 7,
-                                  children: [
-                                    RegistrationPrivacyActions(
-                                      key: ValueKey(doc.id),
-                                      course: false,
-                                      parentId: widget.activity.id,
-                                      registrationId: doc.id,
-                                      name: name,
-                                      needsVerification:
-                                          d['deviceKeyHash'] != null &&
-                                          d['deviceVerified'] != true,
-                                      withdrawn: status == 'withdrawn',
-                                    ),
-                                    if (status != 'accepted' &&
-                                        status != 'unverified' &&
-                                        status != 'withdrawn')
-                                      FilledButton.icon(
-                                        onPressed: _busy == null
-                                            ? () => _decide(
-                                                doc.id,
-                                                name,
-                                                'accepted',
-                                              )
-                                            : null,
-                                        icon: const Icon(Icons.check_outlined),
-                                        label: const Text('قبول'),
-                                      ),
-                                    if (status != 'rejected' &&
-                                        status != 'unverified' &&
-                                        status != 'withdrawn')
-                                      OutlinedButton.icon(
-                                        onPressed: _busy == null
-                                            ? () => _decide(
-                                                doc.id,
-                                                name,
-                                                'rejected',
-                                              )
-                                            : null,
-                                        icon: const Icon(Icons.close_outlined),
-                                        label: const Text('رفض'),
-                                      ),
-                                    if ([
-                                          'accepted',
-                                          'rejected',
-                                          'withdrawn',
-                                        ].contains(status) &&
-                                        d['notificationState'] != 'sent' &&
-                                        (d['fcmToken'] ?? '')
-                                            .toString()
-                                            .isNotEmpty)
-                                      TextButton.icon(
-                                        onPressed: _busy == null
-                                            ? () => _resend(doc.id)
-                                            : null,
-                                        icon: const Icon(
-                                          Icons.notifications_outlined,
-                                        ),
-                                        label: const Text(
-                                          'إعادة إرسال الإشعار',
-                                        ),
-                                      ),
-                                  ],
+                                ParticipantDecisionButtons(
+                                  status: status,
+                                  removed: d['removed'] == true,
+                                  onDecision: _busy == null
+                                      ? (decision) =>
+                                            _decide(doc.id, decision, status)
+                                      : null,
+                                  privacy: RegistrationPrivacyActions(
+                                    key: ValueKey(doc.id),
+                                    course: false,
+                                    parentId: widget.activity.id,
+                                    registrationId: doc.id,
+                                    name: name,
+                                    needsVerification:
+                                        d['deviceKeyHash'] != null &&
+                                        d['deviceVerified'] != true,
+                                    withdrawn:
+                                        status == 'withdrawn' ||
+                                        d['removed'] == true,
+                                    onResend:
+                                        [
+                                              'accepted',
+                                              'rejected',
+                                              if (upgradedFirebaseBackend) 'withdrawn',
+                                            ].contains(status) &&
+                                            d['notificationState'] != 'sent' &&
+                                            (d['fcmToken'] ?? '')
+                                                .toString()
+                                                .isNotEmpty &&
+                                            _busy == null
+                                        ? () => _resend(doc.id)
+                                        : null,
+                                  ),
                                 ),
                                 if (_busy == doc.id) ...[
                                   const SizedBox(height: 10),

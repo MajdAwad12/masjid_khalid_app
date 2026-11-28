@@ -1,3 +1,4 @@
+import '../services/backend_release.dart';
 import '../services/registration_privacy.dart';
 import '../widgets/registration_privacy_actions.dart';
 
@@ -40,7 +41,7 @@ class _CoursesPageState extends State<CoursesPage> {
         ? FirebaseFirestore.instance
               .collection('courses')
               .orderBy('startAt')
-              .snapshots()
+              .snapshots(includeMetadataChanges: true)
         : FirebaseFirestore.instance
               .collection('courses')
               .where('isVisible', isEqualTo: true)
@@ -129,11 +130,17 @@ class _CoursesPageState extends State<CoursesPage> {
     );
     if (!mounted || submitted != true) return;
     _notice(
-      'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. تظهر الحالة في «تسجيلاتي» بعد تحقق الإدارة من المشارك والجهاز.',
+      upgradedFirebaseBackend
+          ? 'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. تظهر الحالة في «تسجيلاتي» بعد تحقق الإدارة من المشارك والجهاز.'
+          : 'استلمنا طلبك. للاستفسار عن حالته تواصل مع إدارة المسجد.',
     );
   }
 
   Future<void> _showMyRegistrations(List<Course> courses) async {
+    if (!upgradedFirebaseBackend) {
+      _notice('للاستفسار عن حالة التسجيل تواصل مع إدارة المسجد.');
+      return;
+    }
     final key = await CourseNotificationsService.instance.existingDeviceKey();
     if (!mounted) return;
     if (key == null) {
@@ -150,7 +157,7 @@ class _CoursesPageState extends State<CoursesPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isAdmin) return _programs(null);
+    if (!widget.isAdmin || !upgradedFirebaseBackend) return _programs(null);
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _counts,
       builder: (context, snapshot) {
@@ -168,11 +175,15 @@ class _CoursesPageState extends State<CoursesPage> {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _stream,
       builder: (context, snapshot) {
+        final showCounts = widget.isAdmin &&
+            (!upgradedFirebaseBackend || counts != null) &&
+            snapshot.data?.metadata.isFromCache == false &&
+            snapshot.data?.metadata.hasPendingWrites == false;
         final all =
             snapshot.data?.docs
                 .map((doc) => Course.fromDocument(
                       doc,
-                      counts: counts == null ? null : counts[doc.id] ?? doc.data(),
+                      counts: showCounts ? (counts?[doc.id] ?? doc.data()) : null,
                     ))
                 .toList() ??
             <Course>[];
@@ -227,7 +238,7 @@ class _CoursesPageState extends State<CoursesPage> {
                       child: _CourseCard(
                         course: course,
                         isAdmin: widget.isAdmin,
-                        showCounts: counts != null,
+                        showCounts: showCounts,
                         onRegister: () => _register(course),
                         onEdit: _deletingId == null
                             ? () => _openEditor(course)
@@ -478,16 +489,17 @@ class _CourseCard extends StatelessWidget {
                           label: 'إدارة المسجلين',
                         ),
                       ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        flex: 3,
-                        child: _CourseAdminAction(
-                          onPressed: onDelete,
-                          icon: Icons.delete_outline,
-                          label: 'حذف',
-                          isLoading: isDeleting,
+                      if (upgradedFirebaseBackend) const SizedBox(width: 5),
+                      if (upgradedFirebaseBackend)
+                        Expanded(
+                          flex: 3,
+                          child: _CourseAdminAction(
+                            onPressed: onDelete,
+                            icon: Icons.delete_outline,
+                            label: 'حذف',
+                            isLoading: isDeleting,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ] else ...[
@@ -714,7 +726,9 @@ class _MyCourseRegistrationsDialogState
                         ],
                         const SizedBox(height: 9),
                         CourseStatusBadge(
-                          label: status == 'withdrawn'
+                          label: entry['removed'] == true
+                              ? 'تم حذفه'
+                              : status == 'withdrawn'
                               ? 'تم الانسحاب'
                               : status == 'accepted'
                               ? 'تم قبول الطلب'
