@@ -70,32 +70,12 @@ class ActivitiesService {
     });
   }
 
-  static Future<bool> addParticipant(
-    String activityId,
-    String fullName,
-    String phone,
-  ) async {
-    final response = await _functions
-        .httpsCallable('adminAddActivityParticipant')
-        .call({
-          'activityId': activityId,
-          'fullName': fullName.trim(),
-          'phone': phone.trim(),
-        });
-    return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
-  }
-
   static Future<bool> decide(
     String activityId,
     String registrationId,
     String decision,
     String expectedStatus,
   ) async {
-    if (decision == 'remove' && !upgradedFirebaseBackend) {
-      throw UnsupportedError(
-        'Administrative removal requires the upgraded backend.',
-      );
-    }
     final response = await _functions
         .httpsCallable('decideActivityRegistration')
         .call({
@@ -104,13 +84,6 @@ class ActivitiesService {
           'decision': decision,
           if (upgradedFirebaseBackend) 'expectedStatus': expectedStatus,
         });
-    return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
-  }
-
-  static Future<bool> resend(String activityId, String registrationId) async {
-    final response = await _functions
-        .httpsCallable('resendActivityDecision')
-        .call({'activityId': activityId, 'registrationId': registrationId});
     return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }
 

@@ -167,9 +167,12 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       await counts(0,0,1);
       assert.deepEqual((await lookup(winnerKey)).registrations,[]);
       const replay=contenders.find(x=>x.deviceKey===winnerKey);
-      assert.deepEqual(await submit({...replay,deviceKey:fresh()}),acceptedResponse);
+      assert.deepEqual(await submit({...replay,phone:'0500000001',deviceKey:fresh()}),acceptedResponse);
       assert.equal((await winner.get()).get('status'),'rejected');
       await counts(0,0,1);
+      assert.equal((await call('adminAdd'+kind+'Participant',{
+        [field]:program.id,fullName:replay.fullName,phone:'0500000002'
+      },token)).status,409,'staff cannot reenroll a rejected name');
       const next=fixture('Family Participant');
       const twins=await Promise.all([submit(next),submit({...next,deviceKey:fresh()})]);
       twins.forEach(result=>assert.deepEqual(result,acceptedResponse));
@@ -230,6 +233,26 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       await inventory.update({acceptedCount:7});
       await manage({...await prepare(winner),action:'erase'});
       await counts(0,0,0);
+
+      await program.update({capacity:null});
+      const legacyName=roster.doc(fresh());
+      await legacyName.set({[field]:program.id,fullName:'Legacy   Participant',status:'rejected'});
+      assert.deepEqual(await submit(fixture('legacy participant')),acceptedResponse);
+      assert.equal((await rows()).size,1,'legacy name matched regardless of phone');
+      await legacyName.delete();
+      await program.update({registrationNameVersion:1});
+      await Promise.all([submit(fixture('نـور   أحمد')),submit({...fixture('نور أحمد'),phone:'0500000004'})]);
+      assert.equal((await rows()).size,1,'concurrent canonical name has one row');
+      const familyPhone=(await rows()).docs[0].get('phone');
+      await submit({...fixture('Family Second'),phone:familyPhone});
+      assert.equal((await rows()).size,2,'distinct names can share the same phone');
+      const separate=db.collection(parents).doc();
+      await separate.set({isOpen:true,isVisible:true,registrationMode:'approval',registrationNameVersion:1});
+      await submit({...fixture('Family Second'),[field]:separate.id});
+      assert.equal((await roster.where(field,'==',separate.id).get()).size,1,'same name on a different program');
+      await separate.delete();
+      await counts(2,0,0);
+      for(const child of (await rows()).docs) await child.ref.delete();
 
       // Pre-upgrade occupied seats survive lazy initialization. Seed a previous
       // hour's requests to distinguish the active-seat cap from rate limiting.

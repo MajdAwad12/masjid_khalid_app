@@ -41,6 +41,7 @@ service firebase.storage {
         firestore.get(/databases/(default)/documents/activities/$(activityId)).data.isVisible == true);
       allow list: if false;
       allow create, update: if isAdmin()
+        && !firestore.exists(/databases/(default)/documents/security_deleted_activities/$(activityId))
         && request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');

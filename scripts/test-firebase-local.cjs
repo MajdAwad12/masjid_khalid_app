@@ -148,6 +148,50 @@ async function main() {
       assert.equal((await installation.get()).get('ownerUid'),null);
     } finally {await sync({token:null});}
     check(!(await installation.get()).exists,'opt-out removes public subscription');
+    if (storageHost && PROJECT.startsWith('demo-')) {
+      const bucket=requireFx('firebase-admin/storage').getStorage().bucket(PROJECT+'.appspot.com');
+      const upload = path => fetch('http://'+storageHost+'/v0/b/'+bucket.name+
+        '/o?name='+encodeURIComponent(path), {method:'POST', headers:{
+          Authorization:'Firebase '+token,'Content-Type':'image/png'}, body:Buffer.from('test')});
+      for(const [kind,collection] of [['course','courses'],['activity','activities']]) {
+        const parent=db.collection(collection).doc(), id=parent.id;
+        const other=db.collection(collection).doc();
+        const roster=db.collection(kind+'_registrations');
+        const row=roster.doc(), neighbor=roster.doc();
+        const counts=db.collection(kind+'_counts').doc(id);
+        const ledger=db.collection('security_public_notification_deliveries').doc(collection+'_'+id);
+        const nested=[row.collection('audit').doc('entry'),parent.collection('old').doc('empty')
+          .collection('nested').doc('entry'),counts.collection('old').doc('entry'),
+          ledger.collection('recipients').doc('entry')];
+        const prefix=collection+'/'+id+'/images/';
+        const image=bucket.file(prefix+'original.png'), stale=bucket.file(prefix+'unreferenced.png');
+        const keep=bucket.file(collection+'/'+other.id+'/images/original.png');
+        await Promise.all([parent.set({test:true}),row.set({[kind+'Id']:id}),
+          neighbor.set({[kind+'Id']:other.id}),...nested.map(ref=>ref.set({test:true})),
+          ...[image,stale,keep].map(file=>file.save('fixture',{resumable:false}))]);
+        const name=kind==='course'?'deleteCourse':'deleteActivity';
+        assert.ok((await call(name,{[kind+'Id']:id})).status>=400);
+        if(kind==='activity') assert.ok((await upload(prefix+'newimage.png')).ok);
+        assert.equal((await call(name,{[kind+'Id']:id},token)).status,200);
+        const deadline=Date.now()+90000;
+        for (;;) {
+          const docs=await db.getAll(parent,row,counts,ledger,...nested);
+          const [files]=await bucket.getFiles({prefix});
+          if(docs.every(snap=>!snap.exists)&&!files.length) break;
+          assert.ok(Date.now()<deadline,'cascade completion: '+kind+' remaining docs '+
+            docs.filter(d=>d.exists).map(d=>d.ref.path)+' images '+files.length);
+          await new Promise(resolve=>setTimeout(resolve,400));
+        }
+        assert.ok((await neighbor.get()).exists && (await keep.exists())[0]);
+        if(kind==='activity') {
+          assert.equal((await upload(prefix+'lateimage.png')).status,403);
+          assert.equal((await call('saveActivity',{activityId:id,title:'stale edit',kind:'trip',
+            registrationMode:'approval',isOpen:true,isVisible:true},token)).status,404);
+        }
+        await neighbor.delete(); await keep.delete();
+        console.log('PASS recursive '+kind+' cleanup, scoped images and neighboring data');
+      }
+    }
     await require('./test-registration-privacy-local.cjs').testRegistrationPrivacy({
       db, call, token, apiRoot: `http://${HOST}:8080/v1/projects/${PROJECT}/databases/(default)/documents`,
     });

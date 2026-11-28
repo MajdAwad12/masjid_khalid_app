@@ -3,6 +3,36 @@
 const {HttpsError} = require("firebase-functions/v2/https");
 const {FieldValue} = require("firebase-admin/firestore");
 
+const {createHash} = require("node:crypto");
+
+function canonicalName(value) {
+  return value.normalize("NFKC").replace(/[\p{Cf}\u0640]/gu, "")
+      .trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+// Every writer reads the same name-derived document inside its transaction.
+// Older programs can also have phone-derived or random registration IDs.
+async function registrationForName(tx, program, roster, parentField, fullName) {
+  const name = canonicalName(fullName);
+  if (!name) throw new HttpsError("invalid-argument", "Name is empty.");
+  const id = createHash("sha256").update(JSON.stringify([
+    roster.id, program.id, name,
+  ])).digest("hex");
+  const ref = roster.doc(id);
+  const direct = await tx.get(ref);
+  if (direct.exists) return {ref, exists: true};
+  if (program.get("registrationNameVersion") !== 1) {
+    const legacy = await tx.get(roster.where(parentField, "==", program.id)
+        .select("fullName"));
+    const exists = legacy.docs.some((row) => {
+      const stored = row.get("fullName");
+      return typeof stored === "string" && canonicalName(stored) === name;
+    });
+    return {ref, exists};
+  }
+  return {ref, exists: false};
+}
+
 const installationAllowance = {course: 8, activity: 10};
 const states = ["pending", "accepted", "rejected"];
 const occupiesSeat = (status) => status === "pending" || status === "accepted";
@@ -76,9 +106,5 @@ function initialRegistration(status) {
     ...(automatic ? {notifyAutomatic: true} : {})};
 }
 
-function unverifiedDevice(row) {
-  return row?.get("deviceVerified") ? null : row?.get("deviceKeyHash");
-}
-
-module.exports = {countsRef, changeSeats, unverifiedDevice, initialRegistration,
-  installationAllowance};
+module.exports = {registrationForName, countsRef, changeSeats,
+  initialRegistration, installationAllowance};

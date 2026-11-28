@@ -172,6 +172,7 @@ void main() {
         ),
       );
       await tester.pumpWidget(settings(false));
+      expect(find.text('⚙️ الإعدادات'), findsOneWidget);
       expect(find.byTooltip('إدارة المسؤولين'), findsNothing);
       await tester.pumpWidget(settings(true));
       expect(find.text('إدارة النظام'), findsNothing);
@@ -345,27 +346,20 @@ void main() {
             status: state,
             removed: state == 'withdrawn',
             onDecision: (_) {},
-            privacy: const SizedBox.shrink(),
+            privacy: const Text('privacy actions'),
           ),
         ),
       );
+      for (final label in ['قبول', 'رفض']) {
+        expect(
+          find.text(label),
+          state == 'pending' ? findsOneWidget : findsNothing,
+        );
+      }
+      expect(find.text('حذف'), findsNothing);
       expect(
-        find.text('قبول'),
-        state == 'pending' || (!upgradedFirebaseBackend && state == 'rejected')
-            ? findsOneWidget
-            : findsNothing,
-      );
-      expect(
-        find.text('رفض'),
-        state == 'pending' || (!upgradedFirebaseBackend && state == 'accepted')
-            ? findsOneWidget
-            : findsNothing,
-      );
-      expect(
-        find.text('حذف'),
-        state == 'withdrawn' || !upgradedFirebaseBackend
-            ? findsNothing
-            : findsOneWidget,
+        find.text('privacy actions'),
+        state == 'pending' ? findsNothing : findsOneWidget,
       );
     });
   }

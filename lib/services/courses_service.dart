@@ -72,34 +72,12 @@ class CoursesService {
     });
   }
 
-  // Admin only. Manual additions bypass the public enrollment window and
-  // the capacity limit; existing pending/rejected requests become accepted.
-  static Future<bool> addParticipant({
-    required String courseId,
-    required String fullName,
-    String? phone,
-  }) async {
-    final response = await _functions
-        .httpsCallable('adminAddCourseParticipant')
-        .call({
-          'courseId': courseId,
-          'fullName': fullName.trim(),
-          'phone': (phone ?? '').trim(),
-        });
-    return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
-  }
-
   static Future<bool> decide({
     required String courseId,
     required String registrationId,
     required String decision,
     required String expectedStatus,
   }) async {
-    if (decision == 'remove' && !upgradedFirebaseBackend) {
-      throw UnsupportedError(
-        'Administrative removal requires the upgraded backend.',
-      );
-    }
     final response = await _functions
         .httpsCallable('decideCourseRegistration')
         .call({
@@ -117,16 +95,6 @@ class CoursesService {
     await _functions.httpsCallable('reconcileCourseCounts').call({
       'courseId': courseId,
     });
-  }
-
-  static Future<bool> resend({
-    required String courseId,
-    required String registrationId,
-  }) async {
-    final response = await _functions
-        .httpsCallable('resendCourseDecision')
-        .call({'courseId': courseId, 'registrationId': registrationId});
-    return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }
 
   static Future<void> syncToken({

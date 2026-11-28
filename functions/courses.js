@@ -8,14 +8,15 @@
 const crypto = require("node:crypto");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
-const {deleteLinkedRegistrations} = require("./deletion_cleanup");
+const {getStorage} = require("firebase-admin/storage");
+const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
   verificationReference, verifiedPage, syncPage,
-  newDecision, deliverDecision, retryDecision, recoverDecisionUpdates,
+  deliverDecision, retryDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
-const {countsRef, changeSeats, unverifiedDevice, initialRegistration,
+const {registrationForName, countsRef, changeSeats, initialRegistration,
   installationAllowance} =
     require("./registration_capacity");
 const logger = require("firebase-functions/logger");
@@ -55,14 +56,14 @@ function validToken(value) {
   return value;
 }
 
-/** Normalize a submitted phone number for duplicate suppression. */
+/** Normalize a submitted contact phone number. */
 function normalizePhone(value) {
   if (typeof value !== "string" || value.length > 32 ||
       !/^[+\d\s()-]+$/.test(value)) {
     throw new HttpsError("invalid-argument", "Invalid phone number.");
   }
   let digits = value.replace(/\D/g, "");
-  // Standardize common Israeli local/international spellings for duplicates.
+  // Standardize common Israeli local/international spellings.
   if (digits.startsWith("00972")) digits = digits.substring(2);
   if (digits.startsWith("9720")) digits = `972${digits.substring(4)}`;
   if (digits.startsWith("0") && digits.length === 10) {
@@ -72,22 +73,6 @@ function normalizePhone(value) {
     throw new HttpsError("invalid-argument", "Invalid phone number.");
   }
   return digits;
-}
-
-/** Canonical per-person identity so relatives can share a phone number. */
-function canonicalName(value) {
-  return value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
-/** Registration IDs created before the per-person enrollment update. */
-function legacyRegistrationId(courseId, phone) {
-  return hash(`course-registration\0${courseId}\0${phone}`);
-}
-
-/** New IDs distinguish two people registering from the same phone. */
-function personRegistrationId(courseId, phone, fullName) {
-  return hash(`course-person-registration-v2\0${courseId}\0${phone}\0` +
-      canonicalName(fullName));
 }
 
 /** Validate a server-generated course document ID. */
@@ -265,7 +250,7 @@ function makeCourseFunctions({db, requireAdmin}) {
               tx.update(ref, {...validated, updatedBy: adminUid,
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
-              tx.create(ref, {...validated,
+              tx.create(ref, {...validated, registrationNameVersion: 1,
                 isVisible: validated.isVisible ?? true,
                 createdAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
@@ -302,15 +287,12 @@ function makeCourseFunctions({db, requireAdmin}) {
       retry: true,
       maxInstances: 3,
     }, async (event) => {
-      const courseId = event.params.courseId;
-      const removed = await deleteLinkedRegistrations(db,
-          "course_registrations", "courseId", courseId);
+      const courseId = requireCourseId(event.params.courseId);
+      const removed = await cleanupDeletedProgram(db, getStorage().bucket(),
+          "course", courseId);
       logger.info("Deleted course registrations", {courseId, removed});
     }),
 
-    // A phone number may be shared by family members. Deduplicate by
-    // course + normalized phone + participant name, without losing legacy
-    // phone-only registrations already saved in Firestore.
     registerForCourse: onCall({region: "us-central1", maxInstances: 10},
         async (request) => {
           const data = request.data || {};
@@ -319,18 +301,11 @@ function makeCourseFunctions({db, requireAdmin}) {
           const phone = normalizePhone(data.phone);
           const deviceKeyHash = validDeviceKey(data.deviceKey);
           const fcmToken = validToken(data.fcmToken);
-          const regId = personRegistrationId(courseId, phone, fullName);
-          const legacyId = legacyRegistrationId(courseId, phone);
           await rateLimitPublicRegistration(db, request, deviceKeyHash);
           const courseRef = db.collection("courses").doc(courseId);
-          const registrationRef = db.collection("course_registrations")
-              .doc(regId);
-          const legacyRef = db.collection("course_registrations")
-              .doc(legacyId);
+          const roster = db.collection("course_registrations");
           const result = await db.runTransaction(async (tx) => {
-            const [course, existing, legacy] = await Promise.all([
-              tx.get(courseRef), tx.get(registrationRef), tx.get(legacyRef),
-            ]);
+            const course = await tx.get(courseRef);
             if (!course.exists || course.get("isOpen") !== true ||
                 course.get("isVisible") !== true) {
               throw new HttpsError("failed-precondition",
@@ -342,11 +317,9 @@ function makeCourseFunctions({db, requireAdmin}) {
               throw new HttpsError("failed-precondition",
                   "Course registration has closed.");
             }
-            if (existing.exists || (legacy.exists &&
-                canonicalName(legacy.get("fullName") || "") ===
-                    canonicalName(fullName))) {
-              return {status: "submitted"};
-            }
+            const {ref: registrationRef, exists} = await registrationForName(
+                tx, course, roster, "courseId", fullName);
+            if (exists) return {status: "submitted"};
             const status = course.get("registrationMode") === "automatic" ?
               "accepted" : "pending";
             if (!await changeSeats(tx, course, null, status,
@@ -364,8 +337,6 @@ function makeCourseFunctions({db, requireAdmin}) {
           return result;
         }),
 
-    // Admin can enroll a named person, even if another family member uses
-    // the same phone. An existing request for the SAME person is reused.
     adminAddCourseParticipant: onCall({region: "us-central1",
       maxInstances: 10}, async (request) => {
       const adminUid = await requireAdmin(request);
@@ -375,59 +346,30 @@ function makeCourseFunctions({db, requireAdmin}) {
       const phone = data.phone == null || data.phone === "" ||
           (typeof data.phone === "string" && data.phone.trim() === "") ?
         null : normalizePhone(data.phone);
-      const manualNonce = crypto.randomBytes(32).toString("hex");
-      const newId = phone ? personRegistrationId(courseId, phone, fullName) :
-        hash(`course-manual\0${courseId}\0${manualNonce}`);
-      const legacyId = phone ? legacyRegistrationId(courseId, phone) : null;
+      const roster = db.collection("course_registrations");
       const courseRef = db.collection("courses").doc(courseId);
-      const newRef = db.collection("course_registrations").doc(newId);
-      const legacyRef = legacyId ? db.collection("course_registrations")
-          .doc(legacyId) : null;
-      const result = await db.runTransaction(async (tx) => {
-        const [course, previous, legacy] = await Promise.all([
-          tx.get(courseRef), tx.get(newRef),
-          legacyRef ? tx.get(legacyRef) : Promise.resolve(null),
-        ]);
+      const registrationId = await db.runTransaction(async (tx) => {
+        const course = await tx.get(courseRef);
         if (!course.exists) {
           throw new HttpsError("not-found", "Course not found.");
         }
-        const sameLegacy = legacy?.exists &&
-            canonicalName(legacy.get("fullName") || "") ===
-                canonicalName(fullName);
-        const existing = previous.exists ? previous :
-          (sameLegacy ? legacy : null);
-        const regRef = existing?.ref || newRef;
-        const previousState = existing?.get("status") || null;
-        if (previousState === "accepted" || existing?.get("removed") === true) {
-          throw new HttpsError("already-exists", "Already enrolled.");
-        }
-        await changeSeats(tx, course,
-            previousState, "accepted", {device: unverifiedDevice(existing)});
-        if (existing) {
-          tx.update(regRef, {
-            fullName, courseTitle: course.get("title") || "",
-            status: "accepted", removed: false, decidedBy: adminUid,
-            decidedAt: FieldValue.serverTimestamp(),
-            ...newDecision(), updatedBy: adminUid,
-          });
-        } else {
-          tx.create(regRef, {
-            courseId, courseTitle: course.get("title") || "",
-            fullName, phone,
-            deviceKeyHash: null, fcmToken: null,
-            source: "admin", status: "accepted", removed: false,
-            notificationState: "no-token",
-            createdAt: FieldValue.serverTimestamp(),
-            decidedAt: FieldValue.serverTimestamp(),
-            decidedBy: adminUid,
-          });
-        }
-        return {registrationId: regRef.id,
-          prior: existing ? existing.data() : null};
+        const {ref: regRef, exists} = await registrationForName(
+            tx, course, roster, "courseId", fullName);
+        if (exists) throw new HttpsError("already-exists", "Already enrolled.");
+        await changeSeats(tx, course, null, "accepted");
+        tx.create(regRef, {
+          courseId, courseTitle: course.get("title") || "",
+          fullName, phone,
+          deviceKeyHash: null, fcmToken: null,
+          source: "admin", status: "accepted", removed: false,
+          notificationState: "no-token",
+          createdAt: FieldValue.serverTimestamp(),
+          decidedAt: FieldValue.serverTimestamp(),
+          decidedBy: adminUid,
+        });
+        return regRef.id;
       });
-      const notified = Boolean(result.prior) && await deliverDecision(db,
-          db.collection("course_registrations").doc(result.registrationId));
-      return {registrationId: result.registrationId, notified};
+      return {registrationId, notified: false};
     }),
 
     // The 256-bit per-installation key authorizes updating ONLY notification

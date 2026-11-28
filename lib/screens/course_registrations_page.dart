@@ -60,51 +60,18 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _addParticipant() async {
-    if (_busyId != null) return;
-    // The dialog owns its TextEditingControllers. Disposing them as soon as
-    // showDialog resolves is too early: the closing transition can still use
-    // its text fields while the route is animating out.
-    final entry = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (_) => const _ManualCourseParticipantDialog(),
-    );
-    if (entry == null || !mounted) return;
-    setState(() => _busyId = '__adding__');
-    try {
-      await CoursesService.addParticipant(
-        courseId: widget.course.id,
-        fullName: entry['name']!,
-        phone: entry['phone'],
-      );
-      _notice('تمت إضافة المشارك بنجاح');
-    } catch (error) {
-      _notice(CoursesService.errorMessage(error));
-    } finally {
-      if (mounted) setState(() => _busyId = null);
-    }
-  }
-
   Future<void> _decide(
     String registrationId,
     String decision,
     String expectedStatus,
   ) async {
     if (_busyId != null) return;
-    final label = switch (decision) {
-      'accepted' => 'قبول',
-      'rejected' => 'رفض',
-      _ => 'حذف',
-    };
+    final label = decision == 'accepted' ? 'قبول' : 'رفض';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('$label التسجيل'),
-        content: Text(
-          decision == 'remove'
-              ? 'ستُلغى المشاركة ويبقى التسجيل في السجل الإداري.'
-              : 'هل تريد تأكيد القرار؟',
-        ),
+        content: const Text('هل تريد تأكيد القرار؟'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -130,26 +97,6 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
         notified
             ? 'تم حفظ القرار وطلب إرسال الإشعار'
             : 'تم حفظ القرار دون إرسال إشعار.',
-      );
-    } catch (error) {
-      _notice(CoursesService.errorMessage(error));
-    } finally {
-      if (mounted) setState(() => _busyId = null);
-    }
-  }
-
-  Future<void> _resend(String registrationId) async {
-    if (_busyId != null) return;
-    setState(() => _busyId = registrationId);
-    try {
-      final notified = await CoursesService.resend(
-        courseId: widget.course.id,
-        registrationId: registrationId,
-      );
-      _notice(
-        notified
-            ? 'تم طلب إرسال الإشعار مجددًا'
-            : 'تعذر إرسال الإشعار، تحقق من إعدادات جهاز المستفيد.',
       );
     } catch (error) {
       _notice(CoursesService.errorMessage(error));
@@ -245,12 +192,6 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
                     'المقبولون: ${count('accepted')}  ·  '
                     'المرفوضون: ${count('rejected')}',
                     style: TextStyle(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 15),
-                  FilledButton.icon(
-                    onPressed: _busyId == null ? _addParticipant : null,
-                    icon: const Icon(Icons.person_add_alt_1_outlined),
-                    label: const Text('إضافة مشارك يدويًا'),
                   ),
                   const SizedBox(height: 16),
                   // Everyone with admin permissions sees the same records
@@ -409,19 +350,6 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
                                   withdrawn:
                                       status == 'withdrawn' ||
                                       data['removed'] == true,
-                                  onResend:
-                                      [
-                                            'accepted',
-                                            'rejected',
-                                            if (upgradedFirebaseBackend) 'withdrawn',
-                                          ].contains(status) &&
-                                          data['notificationState'] != 'sent' &&
-                                          (data['fcmToken'] ?? '')
-                                              .toString()
-                                              .isNotEmpty &&
-                                          _busyId == null
-                                      ? () => _resend(doc.id)
-                                      : null,
                                 ),
                               ),
                               if (busy)
@@ -437,109 +365,6 @@ class _CourseRegistrationsPageState extends State<CourseRegistrationsPage> {
           );
         },
       ),
-    );
-  }
-}
-
-/// The editing controllers must outlive the dialog's reverse pop animation.
-/// Owning them in the dialog State ensures they are disposed only when its
-/// widget is actually removed from the tree.
-class _ManualCourseParticipantDialog extends StatefulWidget {
-  const _ManualCourseParticipantDialog();
-
-  @override
-  State<_ManualCourseParticipantDialog> createState() =>
-      _ManualCourseParticipantDialogState();
-}
-
-class _ManualCourseParticipantDialogState
-    extends State<_ManualCourseParticipantDialog> {
-  final _formKey = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _phone = TextEditingController();
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _phone.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
-    Navigator.of(context).pop(<String, String>{
-      'name': _name.text.trim(),
-      'phone': _phone.text.trim(),
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: const Text('إضافة مشارك يدويًا'),
-      content: SizedBox(
-        width: 460,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'يمكن للمسؤول إضافة مشارك حتى لو اكتمل العدد أو أُغلق التسجيل.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 15),
-                const Text(guardianNotice),
-                TextFormField(
-                  controller: _name,
-                  maxLength: 80,
-                  decoration: const InputDecoration(
-                    labelText: 'الاسم الكامل',
-                    prefixIcon: Icon(Icons.person_outline),
-                  ),
-                  validator: (value) => (value?.trim().isEmpty ?? true)
-                      ? 'أدخل اسم المشارك'
-                      : null,
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _phone,
-                  maxLength: 20,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'رقم الهاتف',
-                    prefixIcon: Icon(Icons.phone_outlined),
-                  ),
-                  validator: (value) {
-                    final raw = value?.trim() ?? '';
-                    if (raw.isEmpty) return null;
-                    final digits = raw.replaceAll(RegExp(r'\D'), '');
-                    return digits.length >= 8 && digits.length <= 15
-                        ? null
-                        : 'أدخل رقم هاتف صحيحًا';
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('إلغاء'),
-        ),
-        FilledButton.icon(
-          icon: const Icon(Icons.person_add_alt_1_outlined),
-          label: const Text('إضافة'),
-          onPressed: _submit,
-        ),
-      ],
     );
   }
 }

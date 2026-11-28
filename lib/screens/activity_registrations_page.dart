@@ -1,4 +1,3 @@
-import '../services/backend_release.dart';
 import '../auth/auth_gate.dart';
 import '../widgets/registration_privacy_actions.dart';
 
@@ -37,48 +36,18 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _add() async {
-    if (_busy != null) return;
-    final input = await showDialog<Map<String, String>>(
-      context: context,
-      builder: (_) => const _ActivityManualEntryDialog(),
-    );
-    if (input == null || !mounted) return;
-    setState(() => _busy = '_adding');
-    try {
-      await ActivitiesService.addParticipant(
-        widget.activity.id,
-        input['name']!,
-        input['phone'] ?? '',
-      );
-      _notice('تمت إضافة المشارك بنجاح');
-    } catch (e) {
-      _notice(ActivitiesService.error(e));
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
-  }
-
   Future<void> _decide(
     String id,
     String decision,
     String expectedStatus,
   ) async {
     if (_busy != null) return;
-    final label = switch (decision) {
-      'accepted' => 'قبول',
-      'rejected' => 'رفض',
-      _ => 'حذف',
-    };
+    final label = decision == 'accepted' ? 'قبول' : 'رفض';
     final approved = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('$label التسجيل'),
-        content: Text(
-          decision == 'remove'
-              ? 'ستُلغى المشاركة ويبقى التسجيل في السجل الإداري.'
-              : 'هل تريد تأكيد القرار؟',
-        ),
+        content: const Text('هل تريد تأكيد القرار؟'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -104,23 +73,6 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
         notified
             ? 'تم حفظ القرار وطلب إرسال الإشعار'
             : 'تم حفظ القرار دون إرسال إشعار.',
-      );
-    } catch (e) {
-      _notice(ActivitiesService.error(e));
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
-  }
-
-  Future<void> _resend(String id) async {
-    if (_busy != null) return;
-    setState(() => _busy = id);
-    try {
-      final ok = await ActivitiesService.resend(widget.activity.id, id);
-      _notice(
-        ok
-            ? 'تم طلب إرسال الإشعار'
-            : 'تعذر إرسال الإشعار. تأكد من صلاحية الإشعارات في الجهاز.',
       );
     } catch (e) {
       _notice(ActivitiesService.error(e));
@@ -191,12 +143,6 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
                     'قيد الانتظار: ${count('pending')}  ·  '
                     'المرفوضون: ${count('rejected')}',
                     style: TextStyle(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _busy == null ? _add : null,
-                    icon: const Icon(Icons.person_add_alt_1_outlined),
-                    label: const Text('إضافة مشارك يدويًا'),
                   ),
                   const SizedBox(height: 16),
                   Wrap(
@@ -287,19 +233,6 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
                                     withdrawn:
                                         status == 'withdrawn' ||
                                         d['removed'] == true,
-                                    onResend:
-                                        [
-                                              'accepted',
-                                              'rejected',
-                                              if (upgradedFirebaseBackend) 'withdrawn',
-                                            ].contains(status) &&
-                                            d['notificationState'] != 'sent' &&
-                                            (d['fcmToken'] ?? '')
-                                                .toString()
-                                                .isNotEmpty &&
-                                            _busy == null
-                                        ? () => _resend(doc.id)
-                                        : null,
                                   ),
                                 ),
                                 if (_busy == doc.id) ...[
@@ -325,79 +258,5 @@ class _ActivityRegistrationsPageState extends State<ActivityRegistrationsPage> {
     selected: _filter == key,
     label: Text('$label ($count)'),
     onSelected: (_) => setState(() => _filter = key),
-  );
-}
-
-class _ActivityManualEntryDialog extends StatefulWidget {
-  const _ActivityManualEntryDialog();
-  @override
-  State<_ActivityManualEntryDialog> createState() =>
-      _ActivityManualEntryDialogState();
-}
-
-class _ActivityManualEntryDialogState
-    extends State<_ActivityManualEntryDialog> {
-  final _key = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _phone = TextEditingController();
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _phone.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('إضافة مشارك يدويًا'),
-    content: SizedBox(
-      width: 430,
-      child: Form(
-        key: _key,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text(guardianNotice),
-            TextFormField(
-              controller: _name,
-              maxLength: 80,
-              decoration: const InputDecoration(labelText: 'الاسم الكامل'),
-              validator: (v) =>
-                  (v?.trim().isEmpty ?? true) ? 'أدخل الاسم الكامل' : null,
-            ),
-            TextFormField(
-              controller: _phone,
-              maxLength: 20,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'رقم الهاتف'),
-              validator: (v) {
-                final digits = (v ?? '').replaceAll(RegExp(r'\D'), '');
-                return digits.isEmpty ||
-                        digits.length >= 8 && digits.length <= 15
-                    ? null
-                    : 'أدخل رقم هاتف صحيحًا';
-              },
-            ),
-          ],
-        ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('إلغاء'),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (!_key.currentState!.validate()) return;
-          Navigator.pop(context, <String, String>{
-            'name': _name.text.trim(),
-            'phone': _phone.text.trim(),
-          });
-        },
-        child: const Text('إضافة'),
-      ),
-    ],
   );
 }

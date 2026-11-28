@@ -213,6 +213,9 @@ async function handleWrite(db, kind, event) {
       return old.get("eventId") === event.id &&
       old.get("state") === "paging";
     }
+    // A delayed publication event must not recreate a deleted program ledger.
+    if ((kind === "courses" || kind === "activities") &&
+        !(await tx.get(db.collection(kind).doc(itemId))).exists) return false;
     tx.create(ledger, {eventId: event.id, state: "paging", cursor: null});
     return true;
   });

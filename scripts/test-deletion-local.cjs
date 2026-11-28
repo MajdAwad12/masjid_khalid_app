@@ -25,6 +25,9 @@ function fakeDb() {
     get: async () => ({id, exists: table(name).has(id),
       data: () => table(name).get(id),
       get: (field) => table(name).get(id)?.[field]}),
+    _set: (data) => table(name).set(id, data),
+    listCollections: async () => [],
+    delete: async () => table(name).delete(id),
     _delete: () => table(name).delete(id),
   });
   return {
@@ -56,14 +59,11 @@ function fakeDb() {
     async runTransaction(callback) {
       return callback({
         get: (docRef) => docRef.get(),
+        set: (docRef, data) => docRef._set(data),
         delete: (docRef) => docRef._delete(),
       });
     },
-    batch() {
-      const deletes = [];
-      return {delete: (docRef) => deletes.push(docRef),
-        async commit() {deletes.forEach((item) => item._delete());}};
-    },
+    async recursiveDelete(docRef) { await docRef.delete(); },
   };
 }
 
@@ -108,13 +108,18 @@ function loadModule(filename, fakeStorage) {
 
 (async () => {
   const id = "abc123def456ghi789";
-  const storageDeletions = [];
-  const storage = {bucket: (bucketName) => {
-    assert.equal(bucketName, "masjid-khalid-app.firebasestorage.app");
-    return {file: (filePath) => ({
-      delete: async () => storageDeletions.push(filePath),
-    })};
-  }};
+  const files = new Set([
+    'activities/' + id + '/images/current.jpg',
+    'activities/' + id + '/images/old.jpg',
+    'courses/' + id + '/images/old.jpg',
+    'activities/' + id + 'other/images/keep.jpg',
+  ]);
+  const storage = {bucket: () => ({
+    async deleteFiles({prefix, versions}) {
+      assert.equal(versions, true);
+      for (const name of files) if (name.startsWith(prefix)) files.delete(name);
+    },
+  })};
   const db = fakeDb();
   let admin = false;
   const requireAdmin = async () => {
@@ -161,13 +166,12 @@ function loadModule(filename, fakeStorage) {
     data: {get: () => `activities/${id}/images/validimage2026.jpg`}});
   assert.equal(db.count("course_registrations"), 1);
   assert.equal(db.count("activity_registrations"), 1);
-  assert.deepEqual(storageDeletions,
-      [`activities/${id}/images/validimage2026.jpg`]);
+  assert.deepEqual([...files], ['activities/' + id + 'other/images/keep.jpg']);
   // Duplicate delivery/retry is harmless.
   await courses.cleanupDeletedCourseRegistrations({params: {courseId: id}});
   await activities.cleanupDeletedActivityAssets({params: {activityId: id},
     data: {get: () => "not-an-owned-image"}});
-  assert.equal(storageDeletions.length, 1);
+  assert.equal(files.size, 1);
   console.log("PASS: 14 checks (private counts, admin access, invalid IDs, absent docs, " +
       "parent deletion, 457 linked registrations, unrelated records, " +
       "image safety, retry idempotency)");

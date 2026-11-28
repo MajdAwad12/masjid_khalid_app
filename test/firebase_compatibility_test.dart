@@ -163,10 +163,9 @@ void main() {
     );
   }
 
-  testWidgets('Roster menu retains resend and exposes only supported actions', (
+  testWidgets('Roster menu preserves supported privacy actions', (
     tester,
   ) async {
-    var resent = false;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -177,11 +176,14 @@ void main() {
             needsVerification: true,
             withdrawn: false,
             name: 'مشارك',
-            onResend: () => resent = true,
           ),
         ),
       ),
     );
+    if (!upgradedFirebaseBackend) {
+      expect(find.byTooltip('الخصوصية وخيارات التسجيل'), findsNothing);
+      return;
+    }
     await tester.tap(find.byTooltip('الخصوصية وخيارات التسجيل'));
     await tester.pumpAndSettle();
     for (final label in [
@@ -194,9 +196,7 @@ void main() {
         upgradedFirebaseBackend ? findsOneWidget : findsNothing,
       );
     }
-    await tester.tap(find.text('إعادة إرسال الإشعار'));
-    await tester.pumpAndSettle();
-    expect(resent, isTrue);
+    expect(find.text('إعادة إرسال الإشعار'), findsNothing);
   });
 
   testWidgets(

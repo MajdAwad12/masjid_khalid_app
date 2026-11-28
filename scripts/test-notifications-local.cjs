@@ -25,7 +25,7 @@ const mocks = {
     if(failNext){const err=new Error('simulated transport');err.code=failNext;failNext=null;throw err;}
     delivered.push(msg);return `fake-message-${delivered.length}`;
   }})},
-  './deletion_cleanup': {deleteLinkedRegistrations:async()=>0},
+  './deletion_cleanup': {cleanupDeletedProgram:async()=>0},
   'firebase-admin/storage': {getStorage:()=>({bucket:()=>({})})},
   'firebase-functions/logger': {info:()=>{},error:()=>{},warn:()=>{}},
 };
@@ -206,6 +206,12 @@ async function testPublic(){
   await assert.rejects(fns.syncPublicInstallation.handle({data:{deviceKey:keys[0],bindPublisher:true}}));
   await assert.rejects(sync(5,null,tokens[0]));
   const published={title:'private name 12345678',isVisible:true,createdBy:'A'};
+  for (const [kind, trigger] of [['courses', 'notifyNewCourse'], ['activities', 'notifyNewActivity']]) {
+    const delayed=event(kind,published);
+    db.table(kind).delete(delayed.params.itemId);
+    await fns[trigger].handle(delayed);
+    assert.ok(!db.table('security_public_notification_deliveries').has(kind+'_'+delayed.params.itemId));
+  }
   for(const [name,kind] of Object.entries({notifyNewAnnouncement:'announcements',notifyNewCourse:'courses',
     notifyNewActivity:'activities',notifyNewHomework:'homework'})){
     const fn=fns[name], e=event(kind,published);

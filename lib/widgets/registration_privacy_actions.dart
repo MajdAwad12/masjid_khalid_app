@@ -95,10 +95,8 @@ class RegistrationPrivacyActions extends StatefulWidget {
     required this.registrationId,
     required this.needsVerification,
     required this.withdrawn,
-    this.onResend,
     required this.name,
   });
-  final VoidCallback? onResend;
   final bool course;
   final String parentId;
   final String registrationId;
@@ -162,22 +160,18 @@ class _RegistrationPrivacyState extends State<RegistrationPrivacyActions> {
 
   @override
   Widget build(BuildContext context) {
-    if (!upgradedFirebaseBackend && widget.onResend == null) {
+    if (!upgradedFirebaseBackend) {
       return const SizedBox.shrink();
     }
     return PopupMenuButton<String>(
       tooltip: 'الخصوصية وخيارات التسجيل',
       enabled: !busy,
       onSelected: (action) {
-        if (action == 'resend') {
-          widget.onResend?.call();
-        } else {
-          act(action, switch (action) {
-            'verify' => 'تأكيد التحقق',
-            'withdraw' => 'تسجيل الانسحاب',
-            _ => 'محو بيانات التسجيل',
-          });
-        }
+        act(action, switch (action) {
+          'verify' => 'تأكيد التحقق',
+          'withdraw' => 'تسجيل الانسحاب',
+          _ => 'محو بيانات التسجيل',
+        });
       },
       itemBuilder: (_) => [
         if (upgradedFirebaseBackend && widget.needsVerification)
@@ -191,11 +185,6 @@ class _RegistrationPrivacyState extends State<RegistrationPrivacyActions> {
           const PopupMenuItem(
             value: 'erase',
             child: Text('محو بيانات التسجيل'),
-          ),
-        if (widget.onResend != null)
-          const PopupMenuItem(
-            value: 'resend',
-            child: Text('إعادة إرسال الإشعار'),
           ),
       ],
     );
@@ -215,36 +204,24 @@ class ParticipantDecisionButtons extends StatelessWidget {
   final ValueChanged<String>? onDecision;
   final Widget privacy;
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 8,
-    runSpacing: 8,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      if (!removed &&
-          (status == 'pending' ||
-              (!upgradedFirebaseBackend && status == 'rejected')))
+  Widget build(BuildContext context) {
+    if (status != 'pending') return privacy;
+    if (removed) return const SizedBox.shrink();
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
         FilledButton.icon(
           onPressed: onDecision == null ? null : () => onDecision!('accepted'),
           icon: const Icon(Icons.check),
           label: const Text('قبول'),
         ),
-      if (!removed &&
-          (status == 'pending' ||
-              (!upgradedFirebaseBackend && status == 'accepted')))
         OutlinedButton.icon(
           onPressed: onDecision == null ? null : () => onDecision!('rejected'),
           icon: const Icon(Icons.close),
           label: const Text('رفض'),
         ),
-      if (upgradedFirebaseBackend &&
-          !removed &&
-          ['pending', 'accepted', 'rejected', 'unverified'].contains(status))
-        OutlinedButton.icon(
-          onPressed: onDecision == null ? null : () => onDecision!('remove'),
-          icon: const Icon(Icons.person_remove_outlined),
-          label: const Text('حذف'),
-        ),
-      privacy,
-    ],
-  );
+      ],
+    );
+  }
 }

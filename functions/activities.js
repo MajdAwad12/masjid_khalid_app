@@ -7,14 +7,14 @@ const crypto = require("node:crypto");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
-const {deleteLinkedRegistrations} = require("./deletion_cleanup");
+const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
   verificationReference, verifiedPage, syncPage,
-  newDecision, deliverDecision, retryDecision, recoverDecisionUpdates,
+  deliverDecision, retryDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
-const {countsRef, changeSeats, unverifiedDevice, initialRegistration,
+const {registrationForName, countsRef, changeSeats, initialRegistration,
   installationAllowance} =
     require("./registration_capacity");
 const logger = require("firebase-functions/logger");
@@ -60,8 +60,6 @@ const tokenField = (v) => {
   }
   return v;
 };
-const normalizedName = (v) => v.normalize("NFKC").trim()
-    .replace(/\s+/gu, " ").toLowerCase();
 const normalizedPhone = (v) => {
   if (typeof v !== "string" || !/^[+\d\s()-]{8,32}$/.test(v)) {
     throw new HttpsError("invalid-argument", "Invalid phone.");
@@ -75,9 +73,6 @@ const normalizedPhone = (v) => {
   }
   return p;
 };
-const personId = (id, phone, name) => hash(
-    `activity-registration\0${id}\0${phone}\0${normalizedName(name)}`);
-
 const parseActivity = (d, id) => {
   const title = textField(d.title, "title", 100, 1);
   if (!["activity", "trip"].includes(d.kind)) {
@@ -145,6 +140,7 @@ async function rateLimit(db, req, credentialHash) {
 
 function makeActivityFunctions({db, requireAdmin}) {
   const activities = db.collection("activities");
+  const retired = db.collection("security_deleted_activities");
   const registrations = db.collection("activity_registrations");
   return {
     notifyAutomaticActivityDecision: recoverDecisionCreates(db,
@@ -162,11 +158,15 @@ function makeActivityFunctions({db, requireAdmin}) {
           const ref = activities.doc(id);
           await db.runTransaction(async (tx) => {
             const existing = await tx.get(ref);
+            if (!existing.exists && (await tx.get(retired.doc(id))).exists) {
+              throw new HttpsError("not-found", "Activity not found.");
+            }
             if (existing.exists) {
               tx.update(ref, {...item, updatedBy: uid,
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
-              tx.create(ref, {...item, createdBy: uid,
+              tx.create(ref, {...item, registrationNameVersion: 1,
+                createdBy: uid,
                 createdAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp()});
             }
@@ -186,6 +186,8 @@ function makeActivityFunctions({db, requireAdmin}) {
             if (!activity.exists) {
               throw new HttpsError("not-found", "Activity not found.");
             }
+            // A stale editor must never recreate an ID while cleanup retries.
+            tx.set(retired.doc(id), {deleted: true});
             tx.delete(countsRef(db, "activity", ref.id));
             tx.delete(ref);
           });
@@ -199,18 +201,17 @@ function makeActivityFunctions({db, requireAdmin}) {
       retry: true,
       maxInstances: 3,
     }, async (event) => {
-      const id = event.params.activityId;
-      const removed = await deleteLinkedRegistrations(db,
-          "activity_registrations", "activityId", id);
-      const path = event.data?.get("imagePath");
-      const ownedPrefix = `activities/${id}/images/`;
-      const filename = typeof path === "string" &&
-          path.startsWith(ownedPrefix) ? path.substring(ownedPrefix.length) :
-          "";
-      if (/^[a-zA-Z0-9_-]{8,90}\.(jpg|png|webp)$/.test(filename)) {
-        await getStorage().bucket("masjid-khalid-app.firebasestorage.app")
-            .file(path).delete({ignoreNotFound: true});
-      }
+      const id = requireId(event.params.activityId);
+      // Also fence older deletion events that predate the callable's marker.
+      // Do not remove a live activity if an old event arrives out of order.
+      const canClean = await db.runTransaction(async (tx) => {
+        if ((await tx.get(activities.doc(id))).exists) return false;
+        tx.set(retired.doc(id), {deleted: true});
+        return true;
+      });
+      if (!canClean) return;
+      const removed = await cleanupDeletedProgram(db, getStorage().bucket(),
+          "activity", id);
       logger.info("Deleted activity assets", {activityId: id, removed});
     }),
 
@@ -223,13 +224,9 @@ function makeActivityFunctions({db, requireAdmin}) {
           const hashKey = deviceHash(d.deviceKey);
           const fcmToken = tokenField(d.fcmToken);
           await rateLimit(db, req, hashKey);
-          const ref = registrations.doc(personId(id, phone, fullName));
           const actRef = activities.doc(id);
           return db.runTransaction(async (tx) => {
-            const [act, existing] = await Promise.all([
-              tx.get(actRef), tx.get(ref),
-            ]);
-
+            const act = await tx.get(actRef);
             if (!act.exists || act.get("isVisible") !== true ||
                 act.get("isOpen") !== true ||
                 (act.get("departureAt") instanceof Timestamp &&
@@ -237,7 +234,9 @@ function makeActivityFunctions({db, requireAdmin}) {
               throw new HttpsError(
                   "failed-precondition", "Registration closed.");
             }
-            if (existing.exists) return {status: "submitted"};
+            const {ref, exists} = await registrationForName(
+                tx, act, registrations, "activityId", fullName);
+            if (exists) return {status: "submitted"};
             const status = act.get("registrationMode") === "automatic" ?
               "accepted" : "pending";
             if (!await changeSeats(tx, act, null, status,
@@ -259,39 +258,25 @@ function makeActivityFunctions({db, requireAdmin}) {
       const id = requireId(req.data?.activityId);
       const name = textField(req.data?.fullName, "fullName", 80, 1);
       const phone = req.data?.phone ? normalizedPhone(req.data.phone) : null;
-      const registrationId = phone ? personId(id, phone, name) :
-        hash(`activity-manual\0${id}\0` +
-          crypto.randomBytes(32).toString("hex"));
-      const regRef = registrations.doc(registrationId);
       const actRef = activities.doc(id);
-      const result = await db.runTransaction(async (tx) => {
-        const [act, old] = await Promise.all([tx.get(actRef), tx.get(regRef)]);
+      await db.runTransaction(async (tx) => {
+        const act = await tx.get(actRef);
         if (!act.exists) throw new HttpsError("not-found", "Activity missing.");
-        const before = old.exists ? old.get("status") : null;
-        if (before === "accepted" || old.get("removed") === true) {
-          throw new HttpsError("already-exists", "Already accepted.");
-        }
-        await changeSeats(tx, act, before, "accepted",
-            {device: unverifiedDevice(old)});
-        if (old.exists) {
-          tx.update(regRef, {status: "accepted", decidedBy: uid,
-            decidedAt: FieldValue.serverTimestamp(),
-            activityTitle: act.get("title") || "", ...newDecision()});
-        } else {
-          tx.create(regRef, {activityId: id,
-            activityTitle: act.get("title") || "", fullName: name,
-            phone, status: "accepted", source: "admin",
-            deviceKeyHash: null, fcmToken: null,
-            notificationState: "no-token", decidedBy: uid,
-            decidedAt: FieldValue.serverTimestamp(),
-            createdAt: FieldValue.serverTimestamp()});
-        }
-        return {previous: old.exists ? old.data() : null};
+        const {ref: regRef, exists} = await registrationForName(
+            tx, act, registrations, "activityId", name);
+        if (exists) throw new HttpsError("already-exists", "Already enrolled.");
+        await changeSeats(tx, act, null, "accepted");
+        tx.create(regRef, {activityId: id,
+          activityTitle: act.get("title") || "", fullName: name,
+          phone, status: "accepted", source: "admin",
+          deviceKeyHash: null, fcmToken: null,
+          notificationState: "no-token", decidedBy: uid,
+          decidedAt: FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp()});
       });
-      const notified = Boolean(result.previous) &&
-          await deliverDecision(db, regRef);
-      return {notified};
+      return {notified: false};
     }),
+
     decideActivityRegistration: onCall({region: "us-central1",
       maxInstances: 10}, async (req) => {
       const uid = await requireAdmin(req);

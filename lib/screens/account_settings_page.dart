@@ -171,7 +171,7 @@ class SettingsHeader extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                'الإعدادات',
+                '⚙️ الإعدادات',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineSmall
                     ?.copyWith(fontWeight: FontWeight.bold),
