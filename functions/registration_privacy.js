@@ -160,22 +160,6 @@ function recoverDecisionCreates(db, collection) {
       (event) => recover(db, event.data));
 }
 
-async function retryDecision(db, ref, parentField, parentId) {
-  await db.runTransaction(async (tx) => {
-    const doc = await tx.get(ref);
-    if (!doc.exists || doc.get(parentField) !== parentId ||
-        !finalStates.includes(doc.get("status"))) {
-      throw new HttpsError("failed-precondition", "No final decision.");
-    }
-    const last = doc.get("lastResendAt");
-    if (last && Date.now() - last.toMillis() < 60000) {
-      throw new HttpsError("resource-exhausted", "Retry later.");
-    }
-    tx.update(ref, {lastResendAt: FieldValue.serverTimestamp()});
-  });
-  return deliverDecision(db, ref);
-}
-
 async function verifiedPage(db, collection, keyHash, cursor) {
   let query = db.collection(collection).where("deviceKeyHash", "==", keyHash)
       .where("deviceVerified", "==", true).orderBy(FieldPath.documentId());
@@ -232,8 +216,7 @@ async function applyParticipantDecision(tx, program, row, decision, uid,
   if (expectedStatus !== undefined && old !== expectedStatus) {
     throw new HttpsError("failed-precondition", "Registration changed.");
   }
-  if ((!counted.includes(old) && !(removing && old === "unverified")) ||
-      (!removing && expectedStatus !== undefined && old !== "pending")) {
+  if ((!counted.includes(old) && !(removing && old === "unverified"))) {
     throw new HttpsError("failed-precondition", "Invalid state.");
   }
   if (!removing && old === decision) return false;
@@ -322,5 +305,5 @@ function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
 
 module.exports = {applyParticipantDecision, staffRegistrationAction,
   verificationReference, verifiedPage,
-  syncPage, newDecision, deliverDecision, retryDecision,
+  syncPage, newDecision, deliverDecision,
   recoverDecisionUpdates, recoverDecisionCreates};

@@ -11,7 +11,7 @@ const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
   verificationReference, verifiedPage, syncPage,
-  deliverDecision, retryDecision, recoverDecisionUpdates,
+  deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
@@ -333,14 +333,7 @@ function makeActivityFunctions({db, requireAdmin}) {
       }
       return syncPage(db, "activity_registrations", keyHash, token);
     }),
-    resendActivityDecision: onCall({region: "us-central1", maxInstances: 10},
-        async (req) => {
-          await requireAdmin(req);
-          const id = requireId(req.data?.activityId);
-          const regId = requireRegId(req.data?.registrationId);
-          const ref = registrations.doc(regId);
-          return {notified: await retryDecision(db, ref, "activityId", id)};
-        }),
   };
 }
 module.exports = {makeActivityFunctions};
+

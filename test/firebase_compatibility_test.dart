@@ -12,7 +12,7 @@ import 'package:masjid_khalid_app/services/backend_release.dart';
 import 'package:masjid_khalid_app/services/courses_service.dart';
 import 'package:masjid_khalid_app/services/public_installation.dart';
 import 'package:masjid_khalid_app/services/public_notifications_service.dart';
-import 'package:masjid_khalid_app/widgets/registration_privacy_actions.dart';
+import 'package:masjid_khalid_app/widgets/registration_roster.dart';
 import 'package:masjid_khalid_app/widgets/support_contact_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,12 +54,13 @@ class _News extends Fake implements QueryDocumentSnapshot<Data> {
 }
 
 class _Snapshot extends Fake implements QuerySnapshot<Data> {
-  _Snapshot({bool cached = false, bool pending = false})
+  _Snapshot({bool cached = false, bool pending = false, this.row})
     : metadata = _Metadata(cached, pending);
   @override
   final SnapshotMetadata metadata;
   @override
-  List<QueryDocumentSnapshot<Data>> get docs => [_News()];
+  List<QueryDocumentSnapshot<Data>> get docs => [row ?? _News()];
+  final _News? row;
 }
 
 class _SupportDatabase extends Fake implements FirebaseFirestore {
@@ -163,41 +164,151 @@ void main() {
     );
   }
 
-  testWidgets('Roster menu preserves supported privacy actions', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RegistrationPrivacyActions(
-            course: true,
-            parentId: 'program',
-            registrationId: 'row',
-            needsVerification: true,
-            withdrawn: false,
-            name: 'مشارك',
+  for (final dark in [false, true]) {
+    testWidgets('Roster decisions and manual entry in RTL (dark=$dark)', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final events = StreamController<QuerySnapshot<Data>>.broadcast();
+      addTearDown(events.close);
+      final decisions = <List<String>>[];
+      final additions = <List<String>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          home: Directionality(
+            textDirection: TextDirection.rtl,
+            child: RegistrationRoster(
+              title: 'برنامج تجريبي',
+              stream: events.stream,
+              decide: (id, decision, expected) async {
+                decisions.add([id, decision, expected]);
+                return false;
+              },
+              addParticipant: (name, phone) async {
+                additions.add([name, phone]);
+              },
+              errorMessage: (e) => e.toString(),
+            ),
           ),
         ),
-      ),
-    );
-    if (!upgradedFirebaseBackend) {
-      expect(find.byTooltip('الخصوصية وخيارات التسجيل'), findsNothing);
-      return;
-    }
-    await tester.tap(find.byTooltip('الخصوصية وخيارات التسجيل'));
-    await tester.pumpAndSettle();
-    for (final label in [
-      'التحقق من المشارك والجهاز',
-      'تسجيل الانسحاب',
-      'محو بيانات التسجيل',
-    ]) {
-      expect(
-        find.text(label),
-        upgradedFirebaseBackend ? findsOneWidget : findsNothing,
       );
-    }
-    expect(find.text('إعادة إرسال الإشعار'), findsNothing);
-  });
+      Future<void> row(
+        String? status, {
+        bool removed = false,
+        bool manual = false,
+      }) async {
+        events.add(
+          _Snapshot(
+            row: _News({
+              'fullName': 'خالد علي',
+              'phone': '123455567',
+              'status': status,
+              'removed': removed,
+              if (manual) 'source': 'admin',
+            }),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final add = find.widgetWithText(FilledButton, 'إضافة يدوية');
+      for (final (status, removed, manual, label) in [
+        ('pending', false, false, 'بانتظار الموافقة'),
+        ('accepted', false, true, 'تم قبول الطلب'),
+        ('rejected', false, false, 'تم رفض الطلب'),
+        ('withdrawn', false, false, 'منسحب'),
+        ('unverified', false, false, 'بانتظار التحقق'),
+        ('pending', true, false, 'تم حذفه'),
+        ('withdrawn', true, false, 'تم حذفه'),
+        (null, false, false, 'حالة غير معروفة'),
+        ('unknown', false, false, 'حالة غير معروفة'),
+      ]) {
+        await row(status, removed: removed, manual: manual);
+        expect(find.text(label), findsOneWidget);
+        expect(add, findsOneWidget);
+        expect(find.text('خالد علي'), findsOneWidget);
+        expect(find.text('رقم الهاتف: 123455567'), findsOneWidget);
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byIcon(Icons.more_vert), findsNothing);
+        final cardButtons = find.descendant(
+          of: find.byType(Card),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        );
+        expect(cardButtons, findsNWidgets(2));
+        final accept = find.widgetWithText(OutlinedButton, 'قبول');
+        final reject = find.widgetWithText(OutlinedButton, 'رفض');
+        expect(tester.getCenter(accept).dy, tester.getCenter(reject).dy);
+        expect(
+          tester.getCenter(accept).dx,
+          greaterThan(tester.getCenter(reject).dx),
+        );
+        for (final (button, decision) in [
+          (accept, 'accepted'),
+          (reject, 'rejected'),
+        ]) {
+          final before = decisions.length;
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+          final canChange = upgradedFirebaseBackend && !removed &&
+              ['pending', 'accepted', 'rejected'].contains(status) && status != decision;
+          final confirm = find.widgetWithText(FilledButton, 'تأكيد');
+          expect(confirm, canChange ? findsOneWidget : findsNothing);
+          if (canChange) {
+            await tester.tap(confirm);
+            await tester.pumpAndSettle();
+            expect(decisions.last, ['legacy', decision, status]);
+          }
+          expect(decisions.length, before + (canChange ? 1 : 0));
+          ScaffoldMessenger.of(tester.element(button)).clearSnackBars();
+          await tester.pumpAndSettle();
+        }
+        if (manual) {
+          expect(
+            find.descendant(
+              of: find.byType(Card),
+              matching: find.text('إضافة يدوية'),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(tester.takeException(), isNull);
+      }
+      if (upgradedFirebaseBackend) {
+        await tester.tap(add);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('إضافة'));
+        await tester.pump();
+        expect(additions, isEmpty);
+        await tester.enterText(
+          find.byType(TextFormField).first,
+          '  خالد علي  ',
+        );
+        await tester.enterText(find.byType(TextFormField).last, '٠٥٠١٢٣٤٥٦٧');
+        await tester.tap(find.text('إضافة'));
+        await tester.pumpAndSettle();
+        expect(additions, [
+          ['خالد علي', '0501234567'],
+        ]);
+      } else {
+        expect(tester.widget<FilledButton>(add).enabled, isFalse);
+      }
+      tester.view.physicalSize = const Size(420, 800);
+      await tester.pumpAndSettle();
+      final accept = find.widgetWithText(OutlinedButton, 'قبول');
+      final reject = find.widgetWithText(OutlinedButton, 'رفض');
+      expect(tester.getTopLeft(accept).dx - tester.getTopRight(reject).dx, 150);
+      expect(tester.takeException(), isNull);
+      events.add(_Snapshot(cached: true));
+      await tester.pumpAndSettle();
+      expect(find.text('خالد علي'), findsNothing);
+      expect(add, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'Support falls back with old rules and allows first edit after access is granted',

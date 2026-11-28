@@ -1,4 +1,5 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/admin_directory.dart';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -9,7 +10,6 @@ class AuthService {
 
   static const String internalDomain = 'accounts.masjid-khalid.example';
   static final FirebaseAuth _auth = FirebaseAuth.instance;
-  static final FirebaseFirestore _db = FirebaseFirestore.instance;
   static final RegExp usernamePattern = RegExp(r'^[a-z0-9_]{3,20}$');
 
   static String usernameToEmail(String value) {
@@ -45,9 +45,9 @@ class AuthService {
 
       // Force fresh claims; deny legacy regular users even with valid password.
       final token = await user.getIdTokenResult(true);
-      final profile = await _db.collection('users').doc(user.uid).get();
       if (token.claims?['admin'] != true ||
-          profile.data()?['role'] != 'admin') {
+          !await AdminDirectory.current().hasAdminRole(user.uid, token.token) ||
+          _auth.currentUser?.uid != user.uid) {
         throw StateError('هذا الحساب غير مخول لإدارة النظام');
       }
     } catch (_) {

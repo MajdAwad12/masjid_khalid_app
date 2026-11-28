@@ -14,7 +14,6 @@ import 'package:masjid_khalid_app/main.dart';
 import 'package:masjid_khalid_app/screens/account_settings_page.dart';
 import 'package:masjid_khalid_app/screens/activity_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/announcements_page.dart';
-import 'package:masjid_khalid_app/widgets/registration_privacy_actions.dart';
 import 'package:masjid_khalid_app/widgets/support_contact_card.dart';
 
 Widget frame(Widget child, {bool dark = false, double scale = 1}) =>
@@ -140,6 +139,7 @@ void main() {
       );
       expect(find.text('تغيير كلمة المرور'), findsNothing);
       expect(find.byType(AdminRecoveryEmailCard), findsNothing);
+      expect(find.text('خصوصية التسجيلات'), findsNothing);
       expect(find.text('حذف حسابي نهائيًا'), findsNothing);
 
       await tester.pumpWidget(
@@ -147,6 +147,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(AdminRecoveryEmailCard), findsOneWidget);
+      expect(find.text('خصوصية التسجيلات'), upgradedFirebaseBackend ? findsOneWidget : findsNothing);
       await tester.tap(find.text('تغيير كلمة المرور'));
       await tester.pumpAndSettle();
       expect(find.byType(ChangeAdminPasswordDialog), findsOneWidget);
@@ -338,31 +339,6 @@ void main() {
     );
     expect(form.validate(), true);
   });
-  for (final state in ['pending', 'accepted', 'rejected', 'withdrawn']) {
-    testWidgets('Participant actions for $state', (tester) async {
-      await tester.pumpWidget(
-        frame(
-          ParticipantDecisionButtons(
-            status: state,
-            removed: state == 'withdrawn',
-            onDecision: (_) {},
-            privacy: const Text('privacy actions'),
-          ),
-        ),
-      );
-      for (final label in ['قبول', 'رفض']) {
-        expect(
-          find.text(label),
-          state == 'pending' ? findsOneWidget : findsNothing,
-        );
-      }
-      expect(find.text('حذف'), findsNothing);
-      expect(
-        find.text('privacy actions'),
-        state == 'pending' ? findsNothing : findsOneWidget,
-      );
-    });
-  }
   test('Arabic and Persian contact digits normalize to canonical form', () {
     expect(normalizedSupportPhone('+٩٧٠ (۵۹) ١٢٣-٤٥٦٧'), '+970591234567');
   });

@@ -1,4 +1,3 @@
-import 'backend_release.dart';
 import 'public_installation.dart';
 import 'registration_privacy.dart';
 
@@ -7,6 +6,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 class ActivitiesService {
   ActivitiesService._();
+
   static final FirebaseFunctions _functions = FirebaseFunctions.instanceFor(
     region: 'us-central1',
   );
@@ -70,6 +70,18 @@ class ActivitiesService {
     });
   }
 
+  static Future<void> addParticipant(
+    String activityId,
+    String fullName,
+    String phone,
+  ) async {
+    await _functions.httpsCallable('adminAddActivityParticipant').call({
+      'activityId': activityId,
+      'fullName': fullName.trim(),
+      'phone': phone.trim(),
+    });
+  }
+
   static Future<bool> decide(
     String activityId,
     String registrationId,
@@ -82,7 +94,7 @@ class ActivitiesService {
           'activityId': activityId,
           'registrationId': registrationId,
           'decision': decision,
-          if (upgradedFirebaseBackend) 'expectedStatus': expectedStatus,
+          'expectedStatus': expectedStatus,
         });
     return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }
@@ -105,7 +117,7 @@ class ActivitiesService {
         case 'invalid-argument':
           return 'تحقق من البيانات التي أدخلتها';
         case 'failed-precondition':
-          return 'التسجيل مغلق أو النشاط غير متاح حاليًا';
+          return 'تعذر تنفيذ العملية. تحقّق من حالة التسجيل وحدّث القائمة.';
         case 'resource-exhausted':
           return 'اكتمل العدد أو تجاوزت عدد المحاولات المسموح';
         case 'not-found':

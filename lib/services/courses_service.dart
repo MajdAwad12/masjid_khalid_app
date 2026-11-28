@@ -1,4 +1,3 @@
-import 'backend_release.dart';
 import 'public_installation.dart';
 import 'registration_privacy.dart';
 
@@ -72,6 +71,18 @@ class CoursesService {
     });
   }
 
+  static Future<void> addParticipant(
+    String courseId,
+    String fullName,
+    String phone,
+  ) async {
+    await _functions.httpsCallable('adminAddCourseParticipant').call({
+      'courseId': courseId,
+      'fullName': fullName.trim(),
+      'phone': phone.trim(),
+    });
+  }
+
   static Future<bool> decide({
     required String courseId,
     required String registrationId,
@@ -84,7 +95,7 @@ class CoursesService {
           'courseId': courseId,
           'registrationId': registrationId,
           'decision': decision,
-          if (upgradedFirebaseBackend) 'expectedStatus': expectedStatus,
+          'expectedStatus': expectedStatus,
         });
     return Map<String, dynamic>.from(response.data as Map)['notified'] == true;
   }

@@ -46,7 +46,6 @@ Future<String?> confirmStaffRegistrationAction(
             children: [
               Text(switch (action) {
                 'verify' => 'تحقق من هوية المشارك أو من صلاحية من ينوب عنه عبر وسيلة موثوقة. اطلب منه مرجع الجهاز الظاهر في «تسجيلاتي».',
-                'withdraw' => 'يُلغى المقعد وتبقى بيانات التسجيل. لا تستخدم الانسحاب لتنفيذ طلب محو البيانات.',
                 _ => 'تُمحى بيانات هذا التسجيل ورمز إشعاراته نهائيًا ويُحرّر المقعد. لا يمكن التراجع عن المحو.',
               }),
               if (verify)
@@ -94,7 +93,6 @@ class RegistrationPrivacyActions extends StatefulWidget {
     required this.parentId,
     required this.registrationId,
     required this.needsVerification,
-    required this.withdrawn,
     required this.name,
   });
   final bool course;
@@ -102,7 +100,6 @@ class RegistrationPrivacyActions extends StatefulWidget {
   final String registrationId;
   final String name;
   final bool needsVerification;
-  final bool withdrawn;
 
   @override
   State<RegistrationPrivacyActions> createState() =>
@@ -163,63 +160,17 @@ class _RegistrationPrivacyState extends State<RegistrationPrivacyActions> {
     if (!upgradedFirebaseBackend) {
       return const SizedBox.shrink();
     }
-    return PopupMenuButton<String>(
-      tooltip: 'الخصوصية وخيارات التسجيل',
-      enabled: !busy,
-      onSelected: (action) {
-        act(action, switch (action) {
-          'verify' => 'تأكيد التحقق',
-          'withdraw' => 'تسجيل الانسحاب',
-          _ => 'محو بيانات التسجيل',
-        });
-      },
-      itemBuilder: (_) => [
-        if (upgradedFirebaseBackend && widget.needsVerification)
-          const PopupMenuItem(
-            value: 'verify',
-            child: Text('التحقق من المشارك والجهاز'),
-          ),
-        if (upgradedFirebaseBackend && !widget.withdrawn)
-          const PopupMenuItem(value: 'withdraw', child: Text('تسجيل الانسحاب')),
-        if (upgradedFirebaseBackend)
-          const PopupMenuItem(
-            value: 'erase',
-            child: Text('محو بيانات التسجيل'),
-          ),
-      ],
-    );
-  }
-}
-
-class ParticipantDecisionButtons extends StatelessWidget {
-  const ParticipantDecisionButtons({
-    super.key,
-    required this.status,
-    required this.removed,
-    required this.onDecision,
-    required this.privacy,
-  });
-  final String status;
-  final bool removed;
-  final ValueChanged<String>? onDecision;
-  final Widget privacy;
-  @override
-  Widget build(BuildContext context) {
-    if (status != 'pending') return privacy;
-    if (removed) return const SizedBox.shrink();
     return Wrap(
       spacing: 8,
-      runSpacing: 8,
       children: [
-        FilledButton.icon(
-          onPressed: onDecision == null ? null : () => onDecision!('accepted'),
-          icon: const Icon(Icons.check),
-          label: const Text('قبول'),
-        ),
-        OutlinedButton.icon(
-          onPressed: onDecision == null ? null : () => onDecision!('rejected'),
-          icon: const Icon(Icons.close),
-          label: const Text('رفض'),
+        if (widget.needsVerification)
+          TextButton(
+            onPressed: busy ? null : () => act('verify', 'تأكيد التحقق'),
+            child: const Text('التحقق من المشارك والجهاز'),
+          ),
+        TextButton(
+          onPressed: busy ? null : () => act('erase', 'محو بيانات التسجيل'),
+          child: const Text('محو بيانات التسجيل'),
         ),
       ],
     );

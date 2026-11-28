@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../services/admin_directory.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,8 +23,7 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   StreamSubscription<User?>? _authSubscription;
-  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
-  _profileSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _profileSubscription;
   bool _isAdmin = false;
   int _authCheck = 0;
 
@@ -37,13 +38,13 @@ class _AuthGateState extends State<AuthGate> {
 
   Future<void> _onAuthChanged(User? user) async {
     final check = ++_authCheck;
-    await _profileSubscription?.cancel();
+    final previous = _profileSubscription;
     _profileSubscription = null;
-    if (!mounted || check != _authCheck) return;
 
     // Revoke privileged UI immediately; the public app remains mounted.
     if (_isAdmin) setState(() => _isAdmin = false);
-    if (user == null) return;
+    await previous?.cancel();
+    if (!mounted || check != _authCheck || user == null) return;
 
     try {
       final token = await user.getIdTokenResult();
@@ -54,28 +55,51 @@ class _AuthGateState extends State<AuthGate> {
         return;
       }
 
+      var profileVersion = 0;
       _profileSubscription = FirebaseFirestore.instance
           .collection('users')
-          .doc(user.uid)
+          // Listing users requires a current administrator role. Revocation
+          // therefore invalidates this listener even if the row was locally absent.
+          .where(FieldPath.documentId, isEqualTo: user.uid)
           .snapshots(includeMetadataChanges: true)
           .listen(
-            (snapshot) {
+            (snapshot) async {
+              final version = ++profileVersion;
               if (!mounted ||
                   check != _authCheck ||
                   FirebaseAuth.instance.currentUser?.uid != user.uid) {
                 return;
               }
-              final allowed =
-                  serverConfirmedStaffData(
-                    fromCache: snapshot.metadata.isFromCache,
-                    pendingWrites: snapshot.metadata.hasPendingWrites,
-                  ) &&
-                  snapshot.data()?['role'] == 'admin';
+              final confirmed = serverConfirmedStaffData(
+                fromCache: snapshot.metadata.isFromCache,
+                pendingWrites: snapshot.metadata.hasPendingWrites,
+              );
+              final profile = snapshot.docs.firstOrNull;
+              final allowed = confirmed && profile?.data()['role'] == 'admin';
               if (_isAdmin != allowed) {
                 setState(() => _isAdmin = allowed);
               }
+              if (!confirmed || profile != null) return;
+              // A resumed listener can retain a local missing-document marker.
+              // Recheck that specific UID before allowing privileged UI.
+              try {
+                final active = await AdminDirectory.current().hasAdminRole(
+                  user.uid,
+                  await user.getIdToken(),
+                );
+                if (active &&
+                    mounted &&
+                    check == _authCheck &&
+                    version == profileVersion &&
+                    FirebaseAuth.instance.currentUser?.uid == user.uid) {
+                  setState(() => _isAdmin = true);
+                }
+              } catch (_) {
+                // Stay in public mode until the live profile can be verified.
+              }
             },
             onError: (Object error) {
+              ++profileVersion;
               if (mounted && check == _authCheck && _isAdmin) {
                 setState(() => _isAdmin = false);
               }

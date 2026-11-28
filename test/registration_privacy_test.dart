@@ -52,7 +52,7 @@ void main() {
     expect(page.reference, 'abcdef012345');
   });
 
-  for (final action in ['erase', 'verify', 'withdraw']) {
+  for (final action in ['erase', 'verify']) {
     testWidgets('$action requires staff identity confirmation', (tester) async {
       String? result;
       await tester.pumpWidget(

@@ -1,4 +1,5 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/admin_directory.dart';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,6 +16,7 @@ class AdminsManagementPage extends StatefulWidget {
 }
 
 class _AdminsManagementPageState extends State<AdminsManagementPage> {
+  late final _admins = AdminService.watchAdmins();
   String? _busyUid;
 
   void _message(String message) {
@@ -80,11 +82,8 @@ class _AdminsManagementPageState extends State<AdminsManagementPage> {
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 650),
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .where('role', isEqualTo: 'admin')
-              .snapshots(),
+        child: StreamBuilder<List<AdminEntry>?>(
+          stream: _admins,
           builder: (context, snapshot) {
             return ListView(
               padding: const EdgeInsets.all(20),
@@ -95,7 +94,9 @@ class _AdminsManagementPageState extends State<AdminsManagementPage> {
                 ),
                 const SizedBox(height: 14),
                 FilledButton.icon(
-                  onPressed: _busyUid != null ? null : _add,
+                  onPressed: _busyUid != null || !snapshot.hasData
+                      ? null
+                      : _add,
                   icon: const Icon(Icons.person_add_alt_1),
                   label: const Text('إضافة مسؤول جديد'),
                 ),
@@ -104,15 +105,19 @@ class _AdminsManagementPageState extends State<AdminsManagementPage> {
                   const Center(
                     child: Text('تعذر عرض المسؤولين. تحقق من الصلاحيات.'),
                   )
-                else if (!snapshot.hasData)
+                else if (snapshot.connectionState == ConnectionState.waiting)
                   const Center(child: CircularProgressIndicator())
-                else if (snapshot.data!.docs.isEmpty)
+                else if (!snapshot.hasData)
+                  const Center(
+                    child: Text('يلزم اتصال بالخادم لعرض المسؤولين.'),
+                  )
+                else if (snapshot.data!.isEmpty)
                   const Center(child: Text('لا توجد حسابات مسؤولين'))
                 else
-                  ...snapshot.data!.docs.map((doc) {
-                    final username = (doc.data()['username'] ?? '').toString();
+                  ...snapshot.data!.map((admin) {
+                    final username = admin.username;
                     final isSelf =
-                        doc.id == FirebaseAuth.instance.currentUser?.uid;
+                        admin.uid == FirebaseAuth.instance.currentUser?.uid;
                     return Card(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -137,7 +142,7 @@ class _AdminsManagementPageState extends State<AdminsManagementPage> {
                                 child: TextButton.icon(
                                   onPressed: _busyUid != null
                                       ? null
-                                      : () => _deactivate(doc.id, username),
+                                      : () => _deactivate(admin.uid, username),
                                   icon: const Icon(
                                     Icons.person_off_outlined,
                                     size: 18,

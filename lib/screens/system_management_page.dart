@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../auth/auth_gate.dart';
 import '../widgets/admin_recovery_email_card.dart';
+import '../services/backend_release.dart';
+import 'registration_privacy_page.dart';
 import 'change_admin_password_dialog.dart';
 import 'delete_account_dialog.dart';
 
@@ -58,6 +60,21 @@ class SystemManagementBody extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
+              if (upgradedFirebaseBackend) ...[
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.privacy_tip_outlined),
+                    title: const Text('خصوصية التسجيلات'),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const RegistrationPrivacyPage(),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               const AdminRecoveryEmailCard(),
               const SizedBox(height: 12),
               Card(

@@ -148,6 +148,34 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       await manage({...legacyArgs,action:'erase'});
       await counts(0,0,0);
 
+      const decideFrom = (ref,decision,expectedStatus) => call('decide'+kind+'Registration',{
+        [field]:program.id,registrationId:ref.id,decision,expectedStatus
+      },token);
+      const manualArgs = {[field]:program.id,fullName:'Manual Participant',phone:''};
+      const manualAdds = await Promise.all([1,2].map(() =>
+        call('adminAdd'+kind+'Participant',manualArgs,token)));
+      assert.deepEqual(manualAdds.map(r => r.status).sort(),[200,409]);
+      const manual = (await rows()).docs[0];
+      assert.equal(manual.get('status'),'accepted');
+      assert.equal(manual.get('source'),'admin');
+      // Accepted -> Rejected
+      assert.equal(
+        (await decideFrom(manual.ref, 'rejected', 'accepted')).status,
+        200
+      );
+      assert.equal((await manual.ref.get()).get('status'), 'rejected');
+      await counts(0, 0, 1);
+
+      // Rejected -> Accepted
+      assert.equal(
+        (await decideFrom(manual.ref, 'accepted', 'rejected')).status,
+        200
+      );
+      assert.equal((await manual.ref.get()).get('status'), 'accepted');
+      await counts(0, 1, 0);
+      await manage({...await prepare(manual.ref),action:'erase'});
+      await counts(0,0,0);
+
       // Concurrent distinct requests contend for the last seat. Retrying the
       // winner (including from another installation) must not change its owner.
       const contenders=['First Fixture','Second Fixture'].map(fixture);
@@ -161,7 +189,8 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       const winnerKey=contenders.find(x=>x.fullName===entries[0].get('fullName')).deviceKey;
       assert.deepEqual((await lookup(winnerKey)).registrations,[]);
       assert.equal((await decide(winner,'accepted',null)).status,401);
-      assert.equal((await decide(winner,'accepted')).status,200);
+      assert.equal((await decideFrom(winner,'accepted','pending')).status,200);
+      assert.equal((await decideFrom(winner,'rejected','pending')).status,400);
       await counts(0,1,0);
       assert.equal((await decide(winner,'rejected')).status,200);
       await counts(0,0,1);
@@ -193,9 +222,6 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.equal(beforeVerify.get('deviceVerified'),false);
       assert.equal((await verifyKey(winner,winnerKey)).status,200);
       assert.equal((await lookup(winnerKey)).registrations[0].status,'accepted');
-      const decideFrom = (ref,decision,expectedStatus) => call('decide'+kind+'Registration',{
-        [field]:program.id,registrationId:ref.id,decision,expectedStatus
-      },token);
       const removeApproved = () => decideFrom(winner,'remove','accepted');
       const removals=await Promise.all([removeApproved(),removeApproved()]);
       assert.equal(removals.filter(v=>v.body.result?.changed).length,1);

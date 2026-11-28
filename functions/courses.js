@@ -13,7 +13,7 @@ const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
   verificationReference, verifiedPage, syncPage,
-  deliverDecision, retryDecision, recoverDecisionUpdates,
+  deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
@@ -466,19 +466,8 @@ function makeCourseFunctions({db, requireAdmin}) {
       });
     }),
 
-    resendCourseDecision: onCall({region: "us-central1", maxInstances: 10},
-        async (request) => {
-          await requireAdmin(request);
-          const courseId = requireCourseId(request.data?.courseId);
-          const registrationId = requireRegistrationId(
-              request.data?.registrationId);
-          const regRef = db.collection("course_registrations")
-              .doc(registrationId);
-          const notified = await retryDecision(db, regRef,
-              "courseId", courseId);
-          return {notified};
-        }),
   };
 }
 
 module.exports = {makeCourseFunctions};
+
