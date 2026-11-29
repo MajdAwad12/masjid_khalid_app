@@ -16,6 +16,7 @@ import 'package:masjid_khalid_app/screens/activity_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/course_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/homework_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/announcements_page.dart';
+import 'package:masjid_khalid_app/widgets/notification_title_review.dart';
 import 'package:masjid_khalid_app/widgets/support_contact_card.dart';
 
 Widget frame(Widget child, {bool dark = false, double scale = 1}) =>
@@ -325,10 +326,8 @@ void main() {
             lessThan(tester.getCenter(theme).dx),
           );
           expect(find.text('عنوان فقط'), findsOneWidget);
-          expect(
-            find.text('إظهار'),
-            admin && upgradedFirebaseBackend ? findsOneWidget : findsNothing,
-          );
+          expect(find.text('إظهار'), findsNothing);
+          expect(find.text('إخفاء'), findsNothing);
           expect(
             find.text('مخفي عن المستخدمين'),
             admin ? findsOneWidget : findsNothing,
@@ -350,6 +349,33 @@ void main() {
     expect(find.text('إخفاء تلقائيًا في موعد'), findsNothing);
   });
 
+  testWidgets('Hidden news can send a reviewed notice independently', (tester) async {
+    await tester.pumpWidget(frame(const AnnouncementEditorDialog()));
+    final visibility = find.widgetWithText(SwitchListTile, 'إظهار الإعلان للمستخدمين');
+    final notify = find.widgetWithText(SwitchListTile, 'إرسال إشعار للمستخدمين');
+    if (!upgradedFirebaseBackend) {
+      expect(visibility, findsNothing);
+      return;
+    }
+    Future<void> change(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    expect(tester.widget<SwitchListTile>(notify).value, isTrue);
+    await change(visibility);
+    expect(tester.widget<SwitchListTile>(notify).value, isFalse);
+    expect(find.text('حفظ الإعلان المخفي'), findsOneWidget);
+    expect(find.byType(NotificationTitleReview), findsNothing);
+    await change(notify);
+    expect(tester.widget<SwitchListTile>(visibility).value, isFalse);
+    expect(find.byType(NotificationTitleReview), findsOneWidget);
+    await change(visibility);
+    await change(notify);
+    expect(tester.widget<SwitchListTile>(visibility).value, isTrue);
+    expect(find.byType(NotificationTitleReview), findsNothing);
+  });
+
   testWidgets('Title-only form and recording link validation', (tester) async {
     await tester.pumpWidget(frame(const AnnouncementEditorDialog()));
     expect(find.text('تاريخ الانتهاء (اختياري)'), findsNothing);
@@ -361,6 +387,9 @@ void main() {
       expect(find.text('درس مسجّل'), findsNothing);
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('درس مسجّل'));
     await tester.tap(find.text('درس مسجّل'));
     await tester.pump();
     expect(form.validate(), false);

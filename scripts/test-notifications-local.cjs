@@ -10,7 +10,7 @@ const delivered = [];
 let failNext = null;
 let duringSend = null;
 class HttpsError extends Error {constructor(code, message){super(message);this.code=code;}}
-class Timestamp {constructor(ms){this.ms=ms;}toMillis(){return this.ms;}static fromMillis(ms){return new Timestamp(ms);}}
+class Timestamp {constructor(ms){this.ms=ms;}toMillis(){return this.ms;}isEqual(other){return other?.ms===this.ms;}static fromMillis(ms){return new Timestamp(ms);}}
 const mocks = {
   'firebase-functions/v2/https': {onCall:(opts,handle)=>({opts,handle}),HttpsError},
   'firebase-functions/v2/firestore': {
@@ -285,6 +285,35 @@ async function testPublic(){
   await assert.rejects(fns.syncPublicInstallation.handle({data:{deviceKey:keys[0],bindPublisher:true}}));
   await assert.rejects(sync(5,null,tokens[0]));
   const published={title:'مراجعة سورة الكهف',isVisible:true,createdBy:'A'};
+  for (const mode of ['reviewed','unreviewed','contact','changed','restored','silent','deleted']) {
+    const publishedAt=new Timestamp(Date.now());
+    const record={...published,publishedAt,pushTitleReviewed:mode!=='unreviewed',
+      description:'private description',recordingUrl:'private link'};
+    if(mode==='contact') record.title='اتصل على ٠٥٠١٢٣٤٥٦٧';
+    const e=event('hidden_announcements',record);
+    const id=e.params.itemId;
+    Object.assign(e.data.after,{exists:true,createTime:publishedAt,get:key=>record[key]});
+    const receipts=db.table('security_public_notification_deliveries');
+    receipts.set('announcements_'+id,{state:mode==='silent'?'suppressed':'hidden-requested',requestedAt:publishedAt});
+    if(mode==='changed') db.table('hidden_announcements').set(id,{...record,title:'تعديل خاص'});
+    if(mode==='restored'||mode==='deleted') db.table('hidden_announcements').delete(id);
+    if(mode==='restored') db.table('announcements').set(id,{...record,restoredFromHidden:true});
+    const start=delivered.length;
+    const createdEvent={...e,data:e.data.after};
+    await fns.notifyHiddenAnnouncement.handle(createdEvent);
+    await fns.notifyHiddenAnnouncement.handle(createdEvent);
+    await fns.notifyNewAnnouncement.handle(event('announcements',{...record,restoredFromHidden:true},null,id));
+    const sends=delivered.slice(start);
+    assert.equal(sends.length,['silent','deleted'].includes(mode)?0:3,mode);
+    for (const message of sends) {
+      assert.deepEqual(message.notification,{title:'تنويه من المسجد',
+        body:['reviewed','restored'].includes(mode)?record.title:'تنويه من إدارة المسجد.'});
+      assert.deepEqual(message.data,{type:'new_public_item',section:'1',kind:'announcements'});
+    }
+  }
+  const beforeSilent=delivered.length;
+  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,sendNotification:false}));
+  assert.equal(delivered.length,beforeSilent);
   for (const [kind, trigger] of [['courses', 'notifyNewCourse'], ['activities', 'notifyNewActivity']]) {
     const delayed=event(kind,published);
     db.table(kind).delete(delayed.params.itemId);

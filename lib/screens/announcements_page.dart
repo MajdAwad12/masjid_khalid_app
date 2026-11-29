@@ -54,23 +54,6 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
           .snapshots(includeMetadataChanges: true);
   String? _deletingId;
 
-  Future<void> _setHidden(String id, bool hidden) async {
-    if (_deletingId != null) return;
-    setState(() => _deletingId = id);
-    try {
-      await FirebaseFunctions.instanceFor(region: 'us-central1')
-          .httpsCallable('setAnnouncementHidden')
-          .call({'id': id, 'hidden': hidden});
-      _showNotice(
-        hidden ? 'تم إخفاء الإعلان' : 'تم إظهار الإعلان دون إرسال إشعار',
-      );
-    } catch (_) {
-      _showNotice('تعذر تغيير الظهور. تحقق من الاتصال وصلاحية الإعلان.');
-    } finally {
-      if (mounted) setState(() => _deletingId = null);
-    }
-  }
-
   @override
   void initState() {
     super.initState();
@@ -100,7 +83,7 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
     );
     if (!mounted || saved != true) return;
     _showNotice(
-      document == null ? 'تم نشر الإعلان بنجاح' : 'تم تعديل الإعلان بنجاح',
+      document == null ? 'تم حفظ الإعلان بنجاح' : 'تم تعديل الإعلان بنجاح',
     );
   }
 
@@ -234,20 +217,6 @@ class _AnnouncementsPageState extends State<AnnouncementsPage> {
                             hidden:
                                 document.reference.parent.id ==
                                 'hidden_announcements',
-                            showVisibilityAction:
-                                upgradedFirebaseBackend &&
-                                hiddenSnapshot.hasData &&
-                                !hiddenSnapshot.hasError &&
-                                privateConfirmed,
-                            onVisibility:
-                                _deletingId == null &&
-                                    document.data()['coverRotation'] == null
-                                ? () => _setHidden(
-                                    document.id,
-                                    document.reference.parent.id ==
-                                        'announcements',
-                                  )
-                                : null,
                             isAdmin: widget.isAdmin,
                             isDeleting: _deletingId == document.id,
                             onEdit:
@@ -278,8 +247,6 @@ class AnnouncementCard extends StatelessWidget {
   final bool isAdmin;
   final bool isDeleting;
   final bool hidden;
-  final bool showVisibilityAction;
-  final VoidCallback? onVisibility;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
@@ -289,8 +256,6 @@ class AnnouncementCard extends StatelessWidget {
     this.isAdmin = false,
     this.isDeleting = false,
     this.hidden = false,
-    this.showVisibilityAction = upgradedFirebaseBackend,
-    this.onVisibility,
     this.onEdit,
     this.onDelete,
   });
@@ -502,16 +467,6 @@ class AnnouncementCard extends StatelessWidget {
                         spacing: 9,
                         runSpacing: 8,
                         children: [
-                          if (showVisibilityAction)
-                            OutlinedButton.icon(
-                              onPressed: onVisibility,
-                              icon: Icon(
-                                hidden
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                              ),
-                              label: Text(hidden ? 'إظهار' : 'إخفاء'),
-                            ),
                           OutlinedButton.icon(
                             onPressed: onEdit,
                             icon: const Icon(Icons.edit_outlined),
@@ -602,12 +557,32 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   String _existingImageUrl = '';
   String _existingImagePath = '';
 
-  bool get _isHidden =>
-      widget.document?.reference.parent.id == 'hidden_announcements';
+  late bool _storedHidden;
+  bool _refreshLocation = false;
+  late bool _visible;
+  bool? _notifyChoice;
+  bool get _sendNotification => _notifyChoice ?? _visible;
+  late final _publicRef = FirebaseFirestore.instance
+      .collection('announcements')
+      .doc(widget.document?.id);
+  DocumentReference<Map<String, dynamic>> get _hiddenRef => FirebaseFirestore
+      .instance
+      .collection('hidden_announcements')
+      .doc(_publicRef.id);
+
+  Future<void> _move(bool hidden) async {
+    _refreshLocation = true;
+    await FirebaseFunctions.instanceFor(region: 'us-central1')
+        .httpsCallable('setAnnouncementHidden')
+        .call({'id': _publicRef.id, 'hidden': hidden});
+  }
 
   @override
   void initState() {
     super.initState();
+    _storedHidden =
+        widget.document?.reference.parent.id == 'hidden_announcements';
+    _visible = !_storedHidden;
     final data = widget.document?.data();
     if (data == null) return;
     _titleController.text = (data['title'] ?? '').toString();
@@ -711,17 +686,37 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
       return;
     }
     setState(() => _isSaving = true);
-    final reference =
-        widget.document?.reference ??
-        FirebaseFirestore.instance.collection('announcements').doc();
-    final oldImagePath = _existingImagePath;
-    var nextImagePath = _removeCurrentImage ? '' : _existingImagePath;
-    var nextImageUrl = _removeCurrentImage ? '' : _existingImageUrl;
+    final id = _publicRef.id;
     String? uploadedPath;
     try {
+      if (_refreshLocation) {
+        const server = GetOptions(source: Source.server);
+        var current = await _hiddenRef.get(server);
+        _storedHidden = current.exists;
+        if (!current.exists) current = await _publicRef.get(server);
+        if (!current.exists) throw StateError('Announcement deleted.');
+        _existingImagePath = current.data()?['imagePath'] as String? ?? '';
+        _existingImageUrl = current.data()?['imageUrl'] as String? ?? '';
+        _refreshLocation = false;
+      }
+      // Retire the public document and any bearer URL before saving private edits.
+      if (widget.document != null && !_visible && !_storedHidden) {
+        await _move(true);
+        final hidden = await _hiddenRef.get(
+          const GetOptions(source: Source.server),
+        );
+        if (!hidden.exists) throw StateError('Announcement moved.');
+        _storedHidden = true;
+        _existingImagePath = hidden.data()?['imagePath'] as String? ?? '';
+        _existingImageUrl = '';
+        _refreshLocation = false;
+      }
+      final oldImagePath = _existingImagePath;
+      var nextImagePath = _removeCurrentImage ? '' : oldImagePath;
+      var nextImageUrl = _removeCurrentImage ? '' : _existingImageUrl;
       if (_newImage != null) {
         final path =
-            'announcements/${reference.id}/images/'
+            'announcements/$id/images/'
             'cover_${DateTime.now().microsecondsSinceEpoch}.$_extension';
         final imageRef = FirebaseStorage.instance.ref(path);
         uploadedPath = path;
@@ -729,61 +724,80 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
           _newImage!,
           SettableMetadata(contentType: _imageContentType),
         );
-        nextImageUrl = _isHidden ? '' : await imageRef.getDownloadURL();
+        nextImageUrl = (_storedHidden || !_visible)
+            ? ''
+            : await imageRef.getDownloadURL();
         nextImagePath = path;
       }
 
+      final fields = {
+        if (recordedLesson) ...{
+          'kind': 'recordedLesson',
+          'recordingUrl': recordingUrl.trim(),
+        },
+        'title': _titleController.text.trim(),
+        'description': _descriptionController.text.trim(),
+        'isImportant': _isImportant,
+        'imageUrl': nextImageUrl,
+        'imagePath': nextImagePath,
+      };
       if (widget.document == null) {
-        await PublicInstallation.confirmPublisher();
-        await reference.set({
-          'pushTitleReviewed': _reviewedPushTitle == _titleController.text.trim(),
-          if (recordedLesson) ...{
-            'kind': 'recordedLesson',
-            'recordingUrl': recordingUrl.trim(),
-          },
-          'title': _titleController.text.trim(),
-          'description': _descriptionController.text.trim(),
-          'isImportant': _isImportant,
-          'imageUrl': nextImageUrl,
-          'imagePath': nextImagePath,
-          'publishedAt': FieldValue.serverTimestamp(),
-          'createdBy': user.uid,
-        });
+        if (_sendNotification) await PublicInstallation.confirmPublisher();
+        if (_visible) {
+          await _publicRef.set({
+            ...fields,
+            if (upgradedFirebaseBackend) 'sendNotification': _sendNotification,
+            'pushTitleReviewed':
+                _sendNotification && _reviewedPushTitle == fields['title'],
+            'publishedAt': FieldValue.serverTimestamp(),
+            'createdBy': user.uid,
+          });
+        } else {
+          await FirebaseFunctions.instanceFor(
+            region: 'us-central1',
+          ).httpsCallable('createHiddenAnnouncement').call({
+            ...fields,
+            'id': id,
+            'sendNotification': _sendNotification,
+            'reviewedPushTitle': _sendNotification ? _reviewedPushTitle : null,
+          });
+        }
       } else {
+        final reference = _storedHidden ? _hiddenRef : _publicRef;
         await reference.update({
-          if (recordedLesson) ...{
-            'kind': 'recordedLesson',
-            'recordingUrl': recordingUrl.trim(),
-          },
-          'title': _titleController.text.trim(),
-          'description': _descriptionController.text.trim(),
-          'isImportant': _isImportant,
-          'imageUrl': nextImageUrl,
-          'imagePath': nextImagePath,
+          ...fields,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }
-      // Cleanup old image only after the Firestore document was saved.
-      if (_isOwnedImagePath(reference.id, oldImagePath) &&
+      uploadedPath = null; // The saved announcement now owns this image.
+      if (_isOwnedImagePath(id, oldImagePath) &&
           oldImagePath != nextImagePath) {
-        await _cleanupImage(reference.id, oldImagePath);
+        await _cleanupImage(id, oldImagePath);
       }
+      _existingImagePath = nextImagePath;
+      _existingImageUrl = nextImageUrl;
+      _newImage = null;
+      _removeCurrentImage = false;
+      // Publish only after saving edits in the admin-only collection.
+      if (_storedHidden && _visible) await _move(false);
       if (mounted) Navigator.of(context).pop(true);
     } on FirebaseException catch (error) {
       // If Firestore failed after upload, remove the unreferenced new image.
       if (uploadedPath != null) {
-        await _cleanupImage(reference.id, uploadedPath);
+        await _cleanupImage(id, uploadedPath);
       }
       _showError(
         error.code == 'permission-denied' || error.code == 'unauthorized'
             ? 'ليس لديك صلاحية لحفظ الإعلان أو صورته'
+            : error.code == 'already-exists'
+            ? 'حُفظ الإعلان مسبقًا. افتحه من القائمة للتحقق من محتواه.'
             : error.code == 'bucket-not-found'
             ? 'يرجى إعداد Firebase Storage أولًا'
             : 'تعذر حفظ الإعلان، حاول مرة أخرى',
       );
     } catch (_) {
       if (uploadedPath != null) {
-        await _cleanupImage(reference.id, uploadedPath);
+        await _cleanupImage(id, uploadedPath);
       }
       _showError('تعذر حفظ الإعلان، حاول مرة أخرى');
     } finally {
@@ -793,7 +807,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final privatePreview = _isHidden && _existingImagePath.isNotEmpty;
+    final privatePreview = _storedHidden && _existingImagePath.isNotEmpty;
     final showOldImage =
         _newImage == null &&
         !_removeCurrentImage &&
@@ -825,7 +839,34 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                     return null;
                   },
                 ),
-                if (widget.document == null)
+                if (upgradedFirebaseBackend) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('إظهار الإعلان للمستخدمين'),
+                    subtitle: const Text(
+                      'عند الإيقاف يبقى الإعلان ظاهرًا للمسؤولين فقط',
+                    ),
+                    value: _visible,
+                    onChanged: _isSaving
+                        ? null
+                        : (value) => setState(() => _visible = value),
+                  ),
+                  if (widget.document == null)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('إرسال إشعار للمستخدمين'),
+                      subtitle: !_visible
+                          ? const Text(
+                              'يفتح الإشعار قائمة الأخبار العامة ويبقى الإعلان مخفيًا.',
+                            )
+                          : null,
+                      value: _sendNotification,
+                      onChanged: _isSaving
+                          ? null
+                          : (value) => setState(() => _notifyChoice = value),
+                    ),
+                ],
+                if (widget.document == null && _sendNotification)
                   NotificationTitleReview(
                     controller: _titleController,
                     reviewedTitle: _reviewedPushTitle,
@@ -947,7 +988,11 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Text(widget.document == null ? 'نشر الإعلان' : 'حفظ التعديلات'),
+              : Text(
+                  widget.document != null
+                      ? 'حفظ التعديلات'
+                      : (_visible ? 'نشر الإعلان' : 'حفظ الإعلان المخفي'),
+                ),
         ),
       ],
     );

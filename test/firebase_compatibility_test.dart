@@ -31,26 +31,30 @@ class _Metadata extends Fake implements SnapshotMetadata {
 // These SDK interfaces are implemented only by in-memory test doubles.
 // ignore: subtype_of_sealed_class
 class _Collection extends Fake implements CollectionReference<Data> {
+  _Collection(this.id);
   @override
-  String get id => 'announcements';
+  final String id;
 }
 
 // ignore: subtype_of_sealed_class
 class _Ref extends Fake implements DocumentReference<Data> {
+  _Ref(this.collectionId);
+  final String collectionId;
   @override
-  CollectionReference<Data> get parent => _Collection();
+  CollectionReference<Data> get parent => _Collection(collectionId);
 }
 
 // ignore: subtype_of_sealed_class
 class _News extends Fake implements QueryDocumentSnapshot<Data> {
-  _News([Data? fields])
+  _News([Data? fields, this.collection = 'announcements'])
     : fields = fields ?? {'title': 'إعلان سابق', 'expiresAt': Timestamp(1, 0)};
   final Data fields;
+  final String collection;
 
   @override
   String get id => 'legacy';
   @override
-  DocumentReference<Data> get reference => _Ref();
+  DocumentReference<Data> get reference => _Ref(collection);
   @override
   Data data() => fields;
 }
@@ -104,6 +108,20 @@ class _ContactSnapshot extends Fake implements DocumentSnapshot<Data> {
 }
 
 void main() {
+  for (final hidden in [true, false]) {
+    testWidgets('News edit form reflects stored visibility hidden=$hidden', (tester) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: AnnouncementEditorDialog(
+        document: _News(null, hidden ? 'hidden_announcements' : 'announcements'),
+      ))));
+      final control = find.widgetWithText(SwitchListTile, 'إظهار الإعلان للمستخدمين');
+      if (upgradedFirebaseBackend) {
+        expect(tester.widget<SwitchListTile>(control).value, !hidden);
+      } else {
+        expect(control, findsNothing);
+      }
+      expect(find.text('إرسال إشعار للمستخدمين'), findsNothing);
+    });
+  }
   test('Private foreground delivery uses one presenter and keeps legacy text scoped', () {
     RemoteMessage message(String type) => RemoteMessage(
       data: {'type': type},

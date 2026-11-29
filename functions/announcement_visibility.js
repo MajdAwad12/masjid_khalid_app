@@ -5,6 +5,7 @@ const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentCreated, onDocumentDeleted} =
     require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
+const {FieldValue} = require("firebase-admin/firestore");
 
 const jobs = "security_announcement_cover_hides";
 const storageOrigin = "https://firebasestorage.googleapis.com";
@@ -203,6 +204,53 @@ function makeAnnouncementVisibility({db, requireAdmin}) {
   });
 
   return {
+    createHiddenAnnouncement: onCall({region: "us-central1"}, async (req) => {
+      const uid = await requireAdmin(req);
+      const {id, title, description, isImportant, imagePath, recordingUrl,
+        sendNotification, reviewedPushTitle} = req.data || {};
+      if (typeof id !== "string" || !/^[a-zA-Z0-9]{20}$/.test(id) ||
+          typeof title !== "string" || !title.trim() || title.length > 120 ||
+          typeof description !== "string" || description.length > 2000 ||
+          typeof isImportant !== "boolean" ||
+          typeof sendNotification !== "boolean" ||
+          (imagePath !== "" && !owned(id, imagePath))) {
+        throw new HttpsError("invalid-argument", "Invalid announcement.");
+      }
+      if (recordingUrl !== undefined) {
+        let url;
+        try {
+          if (typeof recordingUrl === "string" && recordingUrl.length <= 2048) {
+            url = new URL(recordingUrl);
+          }
+        } catch {
+          throw new HttpsError("invalid-argument", "Invalid recording.");
+        }
+        if (url?.protocol !== "https:" || url.username || url.password) {
+          throw new HttpsError("invalid-argument", "Invalid recording.");
+        }
+      }
+      const hidden = hiddenRef(id);
+      const receipt = db.collection("security_public_notification_deliveries")
+          .doc("announcements_" + id);
+      await db.runTransaction(async (tx) => {
+        const snapshots = await tx.getAll(publicRef(id), hidden,
+            jobRef(id), receipt);
+        if (snapshots.some((s) => s.exists)) {
+          throw new HttpsError("already-exists", "Announcement already saved.");
+        }
+        tx.create(hidden, {title: title.trim(), description, isImportant,
+          imagePath, imageUrl: "", createdBy: uid,
+          publishedAt: FieldValue.serverTimestamp(),
+          pushTitleReviewed: reviewedPushTitle === title.trim(),
+          ...(recordingUrl ? {kind: "recordedLesson", recordingUrl} : {})});
+        tx.create(receipt, {
+          state: sendNotification ? "hidden-requested" : "suppressed",
+          ...(sendNotification ? {requestedAt: FieldValue.serverTimestamp()} :
+            {}),
+        });
+      });
+      return {id};
+    }),
     cleanupUnreferencedAnnouncementCover: onCall({region: "us-central1"},
         async (req) => {
           await requireAdmin(req);

@@ -3,7 +3,8 @@
 
 // Publication routing and delivery receipts are server-owned.
 const crypto = require("node:crypto");
-const {onDocumentWritten} = require("firebase-functions/v2/firestore");
+const {onDocumentCreated, onDocumentWritten} =
+    require("firebase-functions/v2/firestore");
 const {getMessaging} = require("firebase-admin/messaging");
 const {FieldPath} = require("firebase-admin/firestore");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
@@ -45,29 +46,34 @@ const tokenOwners = "security_public_token_owners";
 const digest = (text) => crypto.createHash("sha256").update(text).digest("hex");
 const freshnessMs = 90 * 86400000;
 
-function publicNotificationBody(title, reviewedTitle) {
+function publicNotificationBody(title, reviewedTitle, hiddenNotice) {
   // Check the entire title before formatting. Legacy announcements can exceed
   // the editors' 120-character limit. Do not fall back to their description.
   const comparable = title.normalize("NFKC").replace(/\p{Cf}/gu, "");
   const contact = /@|https?:\/\/|www\.|\p{Nd}(?:[\s()+./\p{Pd}]*\p{Nd}){6}/iu;
   if (reviewedTitle !== title || title.length > 240 ||
       contact.test(comparable)) {
-    return "افتح التطبيق للاطلاع على التفاصيل.";
+    return hiddenNotice ? "تنويه من إدارة المسجد." :
+      "افتح التطبيق للاطلاع على التفاصيل.";
   }
   return title.replace(/\s+/gu, " ");
 }
 
-function messageFor(kind, data, token, reviewedTitle) {
+function messageFor(kind, data, token, reviewedTitle, hiddenNotice = false) {
   const config = kinds[kind];
   const recording = kind === "announcements" && data.kind === "recordedLesson";
   let title = config.title;
   if (recording) title = "درس مسجّل جديد";
+  if (hiddenNotice) {
+    title = recording ? "تنويه عن درس مسجّل" : "تنويه من المسجد";
+  }
   if (kind === "activities" && data.kind === "trip") title = "رحلة جديدة";
   return {
     token,
     notification: {
       title,
-      body: publicNotificationBody(data.title.trim(), reviewedTitle),
+      body: publicNotificationBody(data.title.trim(), reviewedTitle,
+          hiddenNotice),
     },
     data: {type: "new_public_item", section: config.section,
       kind: recording ? "recordedLesson" : kind},
@@ -145,13 +151,17 @@ const transientCodes = new Set(["messaging/server-unavailable",
   "messaging/internal-error", "messaging/quota-exceeded"]);
 
 async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
-    reviewedTitle) {
+    reviewedTitle, hiddenPublishedAt) {
   const receipt = ledger.collection("recipients")
       .doc(digest(ledger.id + ":" + device.id));
   const content = db.collection(kind).doc(itemId);
   const claim = await db.runTransaction(async (tx) => {
-    const [prior, current, item] = await Promise.all([
+    const [prior, current, published] = await Promise.all([
       tx.get(receipt), tx.get(device.ref), tx.get(content)]);
+    let item = published;
+    if (hiddenPublishedAt && !published.exists) {
+      item = await tx.get(db.collection("hidden_announcements").doc(itemId));
+    }
     if (prior.get("state") === "dispatching") {
       if (prior.get("started") + 120000 > Date.now()) {
         throw new Error("Delivery in progress.");
@@ -174,14 +184,17 @@ async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
         current.get("enrolled") > cutoff ||
         current.get("ownerSince") > cutoff ||
         !publiclyVisible(kind, item.data()) ||
-        item.get("restoredFromHidden") === true) return null;
+        (!hiddenPublishedAt && item.get("restoredFromHidden") === true) ||
+        (hiddenPublishedAt && (item.get("createdBy") !== publisher ||
+        !hiddenPublishedAt.isEqual(item.get("publishedAt"))))) return null;
     const attempts = (prior.get("attempts") || 0) + 1;
     tx.set(receipt, {state: "dispatching", attempts, started: Date.now()});
     const token = current.get("token");
     const currentReview = item.get("pushTitleReviewed") === true ?
       reviewedTitle : null;
     return {token, attempts,
-      message: messageFor(kind, item.data(), token, currentReview)};
+      message: messageFor(kind, item.data(), token, currentReview,
+          !!hiddenPublishedAt)};
   });
   if (!claim) return;
   let errorCode;
@@ -210,10 +223,12 @@ async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
   if (retry) throw new Error("Temporary publication delivery failure.");
 }
 
-async function handleWrite(db, kind, event) {
-  const next = event.data?.after.data();
-  const previous = event.data?.before.data();
-  if ((kind === "announcements" && previous) ||
+async function handleWrite(db, kind, event, hiddenPublishedAt = null) {
+  const after = hiddenPublishedAt ? event.data : event.data?.after;
+  const next = after?.data();
+  const previous = hiddenPublishedAt ? null : event.data?.before.data();
+  if ((kind === "announcements" &&
+      (previous || next?.sendNotification === false)) ||
       !publiclyVisible(kind, next) || next.restoredFromHidden ||
       publiclyVisible(kind, previous)) return;
   // Rules bind the announcement creator to request.auth.uid. Other content
@@ -223,12 +238,18 @@ async function handleWrite(db, kind, event) {
   if (typeof publisher !== "string" || !publisher) return;
   const itemId = event.params.itemId;
   const ledger = db.collection(DELIVERY_COLLECTION).doc(kind + "_" + itemId);
-  const cutoff = event.data.after.updateTime.toMillis();
+  const cutoff = after.updateTime.toMillis();
   const reviewedTitle = next.pushTitleReviewed === true ?
     next.title.trim() : null;
   // A different publication or a completed legacy topic ledger never replays.
   const active = await db.runTransaction(async (tx) => {
     const old = await tx.get(ledger);
+    if (hiddenPublishedAt && old.get("state") === "hidden-requested" &&
+        hiddenPublishedAt.isEqual(old.get("requestedAt"))) {
+      tx.set(ledger, {eventId: event.id, state: "paging", cursor: null});
+      return true;
+    }
+    if (hiddenPublishedAt && !old.exists) return false;
     if (old.exists) {
       return old.get("eventId") === event.id &&
       old.get("state") === "paging";
@@ -252,7 +273,7 @@ async function handleWrite(db, kind, event) {
     for (let offset = 0; offset < page.docs.length; offset += 8) {
       const results = await Promise.allSettled(page.docs.slice(offset,
           offset + 8).map((device) => deliver(db, ledger, device, kind, itemId,
-          publisher, cutoff, reviewedTitle)));
+          publisher, cutoff, reviewedTitle, hiddenPublishedAt)));
       const failure = results.find((r) => r.status === "rejected");
       if (failure) throw failure.reason;
     }
@@ -268,6 +289,15 @@ async function handleWrite(db, kind, event) {
 function makePublicNotificationFunctions({db}) {
   const output = {syncPublicInstallation: onCall({region: "us-central1"},
       (req) => syncInstallation(db, req))};
+  output.notifyHiddenAnnouncement = onDocumentCreated({
+    document: "hidden_announcements/{itemId}", region: "us-central1",
+    maxInstances: 5, retry: true,
+  }, (event) => {
+    const publishedAt = event.data?.get("publishedAt");
+    // The original private create and its opt-in receipt share a server time.
+    if (typeof publishedAt?.isEqual !== "function") return;
+    return handleWrite(db, "announcements", event, publishedAt);
+  });
   for (const [kind, config] of Object.entries(kinds)) {
     output[config.functionName] = onDocumentWritten({
       document: `${kind}/{itemId}`,
