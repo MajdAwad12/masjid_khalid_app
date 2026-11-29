@@ -201,6 +201,7 @@ workflows:
           grep -Fx "FLUTTER_BUILD_NUMBER=$build_number" ios/Flutter/Generated.xcconfig
           patch_status=0
           "$sb" patch ios --release-version="$target" --track=staging "${flags[@]}" \
+          --allow-asset-diffs \
             --export-options-plist="$HOME/export_options.plist" || patch_status=$?
           app=build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app
           if [[ "$patch_status" != 0 ]]; then
