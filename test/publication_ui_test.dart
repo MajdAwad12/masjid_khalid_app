@@ -38,7 +38,6 @@ void main() {
   testWidgets('Lock-screen title approval applies only to the reviewed wording',
       (tester) async {
     for (final editor in const [
-      AnnouncementEditorDialog(),
       CourseEditorDialog(),
       ActivityEditorDialog(),
       HomeworkEditorDialog(),
@@ -349,32 +348,38 @@ void main() {
     expect(find.text('إخفاء تلقائيًا في موعد'), findsNothing);
   });
 
-  testWidgets('Hidden news can send a reviewed notice independently', (tester) async {
-    await tester.pumpWidget(frame(const AnnouncementEditorDialog()));
-    final visibility = find.widgetWithText(SwitchListTile, 'إظهار الإعلان للمستخدمين');
-    final notify = find.widgetWithText(SwitchListTile, 'إرسال إشعار للمستخدمين');
-    if (!upgradedFirebaseBackend) {
-      expect(visibility, findsNothing);
-      return;
-    }
-    Future<void> change(Finder finder) async {
-      await tester.ensureVisible(finder);
-      await tester.tap(finder);
+  for (final dark in [false, true]) {
+    testWidgets('New announcement visibility follows the description, dark=$dark', (
+      tester,
+    ) async {
+      await tester.pumpWidget(frame(const AnnouncementEditorDialog(), dark: dark));
+      final visibility = find.widgetWithText(SwitchListTile, 'إظهار الإعلان للمستخدمين');
+      void expectNoNotificationControls() {
+        expect(find.text('إرسال إشعار للمستخدمين'), findsNothing);
+        expect(find.text('عرض العنوان في الإشعار'), findsNothing);
+        expect(find.byType(NotificationTitleReview), findsNothing);
+      }
+
+      expectNoNotificationControls();
+      if (!upgradedFirebaseBackend) {
+        expect(visibility, findsNothing);
+        return;
+      }
+      final form = tester.widget<Form>(find.byType(Form));
+      final fields = (form.child as Column).children;
+      final description = find.widgetWithText(TextFormField, 'تفاصيل الإعلان (اختياري)');
+      expect(fields[fields.length - 2], tester.widget(description));
+      expect(fields.last, tester.widget(visibility));
+      expect(tester.widget<SwitchListTile>(visibility).value, isTrue);
+      expect(find.text('نشر الإعلان'), findsOneWidget);
+      await tester.ensureVisible(visibility);
+      await tester.tap(visibility);
       await tester.pumpAndSettle();
-    }
-    expect(tester.widget<SwitchListTile>(notify).value, isTrue);
-    await change(visibility);
-    expect(tester.widget<SwitchListTile>(notify).value, isFalse);
-    expect(find.text('حفظ الإعلان المخفي'), findsOneWidget);
-    expect(find.byType(NotificationTitleReview), findsNothing);
-    await change(notify);
-    expect(tester.widget<SwitchListTile>(visibility).value, isFalse);
-    expect(find.byType(NotificationTitleReview), findsOneWidget);
-    await change(visibility);
-    await change(notify);
-    expect(tester.widget<SwitchListTile>(visibility).value, isTrue);
-    expect(find.byType(NotificationTitleReview), findsNothing);
-  });
+      expect(tester.widget<SwitchListTile>(visibility).value, isFalse);
+      expect(find.text('حفظ الإعلان المخفي'), findsOneWidget);
+      expectNoNotificationControls();
+    });
+  }
 
   testWidgets('Title-only form and recording link validation', (tester) async {
     await tester.pumpWidget(frame(const AnnouncementEditorDialog()));

@@ -22,7 +22,8 @@ Module._load = function(name, ...args) {
 };
 const handlers = fx('./index');
 Module._load = original;
-const db = fx('firebase-admin/firestore').getFirestore();
+const {getFirestore, FieldValue} = fx('firebase-admin/firestore');
+const db = getFirestore();
 const auth = fx('firebase-admin/auth').getAuth();
 const bucket = fx('firebase-admin/storage').getStorage().bucket();
 const docs = 'http://' + process.env.FIRESTORE_EMULATOR_HOST +
@@ -37,14 +38,37 @@ async function run() {
   await db.doc('security_public_installations/test').set({
     token: 'emulator-only', ownerUid: null, enrolled: 1, ownerSince: 1, touched: Date.now(),
   });
-  for (const notify of [true, false]) {
+  const publicNews = db.collection('announcements').doc();
+  const beforeCreate = await publicNews.get();
+  await publicNews.set({
+    title: 'مجلس التجويد', description: 'private description', isImportant: false,
+    imageUrl: '', imagePath: '', pushTitleReviewed: false,
+    createdBy: user.uid, publishedAt: FieldValue.serverTimestamp(),
+  });
+  const published = await publicNews.get();
+  const createEvent = {id: 'publish-' + publicNews.id, params: {itemId: publicNews.id},
+    data: {before: beforeCreate, after: published}};
+  await handlers.notifyNewAnnouncement.run(createEvent);
+  await handlers.notifyNewAnnouncement.run(createEvent);
+  await publicNews.update({description: 'edited'});
+  await handlers.notifyNewAnnouncement.run({...createEvent, id: 'edit-' + publicNews.id,
+    data: {before: published, after: await publicNews.get()}});
+  assert.equal((await fetch(docs + publicNews.path)).status, 200);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(messages[0].notification, {
+    title: '📢 إعلان جديد من المسجد', body: 'افتح التطبيق للاطلاع على التفاصيل.',
+  });
+  assert.deepEqual(messages[0].data, {type: 'new_public_item', section: '1', kind: 'announcements'});
+  console.log('PASS visible creation sends one generic notice across replay and edit');
+
+  for (const [notify, reviewed] of [[true, false], [true, true], [false, false]]) {
     const hidden = db.collection('hidden_announcements').doc();
     const id = hidden.id;
     const visible = db.doc('announcements/' + id);
     const cover = 'announcements/' + id + '/images/test.png';
     await bucket.file(cover).save(Buffer.from('fixture'), {metadata: {contentType: 'image/png'}});
     const data = {id, title:'مجلس التجويد', description:'private description', imagePath:cover,
-      reviewedPushTitle:'مجلس التجويد', sendNotification:notify, isImportant:false};
+      ...(reviewed ? {reviewedPushTitle:'مجلس التجويد'} : {}), sendNotification:notify, isImportant:false};
     const create = (actor, values = data) => handlers.createHiddenAnnouncement.run({auth:actor, data:values});
     const move = hide => handlers.setAnnouncementHidden.run({auth:staff, data:{id,hidden:hide}});
     await assert.rejects(create(undefined), {code:'unauthenticated'});
@@ -68,7 +92,9 @@ async function run() {
     await handlers.notifyHiddenAnnouncement.run(event);
     assert.equal(messages.length, start + Number(notify));
     if (notify) {
-      assert.deepEqual(messages[start].notification, {title:'تنويه من المسجد',body:data.title});
+      assert.deepEqual(messages[start].notification, {
+        title:'تنويه من المسجد',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
+      });
       assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
     }
     await move(false);
@@ -82,7 +108,7 @@ async function run() {
     assert.equal(messages.length, start + Number(notify));
     assert.equal((await fetch(docs + visible.path)).status, 404);
     assert.notEqual((await fetch(media)).status, 200);
-    console.log('PASS private create, edit, cover access, notice, replay, reveal and hide; notify =', notify);
+    console.log('PASS private create, edit, cover access, notice, replay, reveal and hide', {notify, reviewed});
   }
 }
 run().catch(err => { console.error(err); process.exitCode = 1; })

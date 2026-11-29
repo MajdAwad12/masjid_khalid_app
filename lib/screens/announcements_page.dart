@@ -6,7 +6,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 import '../widgets/masjid_media.dart';
-import '../widgets/notification_title_review.dart';
 
 import 'dart:typed_data';
 
@@ -549,7 +548,6 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   String recordingUrl = '';
   bool _isImportant = false;
   bool _isSaving = false;
-  String? _reviewedPushTitle;
   Uint8List? _newImage;
   String? _imageContentType;
   String? _extension;
@@ -560,8 +558,6 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   late bool _storedHidden;
   bool _refreshLocation = false;
   late bool _visible;
-  bool? _notifyChoice;
-  bool get _sendNotification => _notifyChoice ?? _visible;
   late final _publicRef = FirebaseFirestore.instance
       .collection('announcements')
       .doc(widget.document?.id);
@@ -742,25 +738,18 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
         'imagePath': nextImagePath,
       };
       if (widget.document == null) {
-        if (_sendNotification) await PublicInstallation.confirmPublisher();
+        await PublicInstallation.confirmPublisher();
         if (_visible) {
           await _publicRef.set({
             ...fields,
-            if (upgradedFirebaseBackend) 'sendNotification': _sendNotification,
-            'pushTitleReviewed':
-                _sendNotification && _reviewedPushTitle == fields['title'],
+            'pushTitleReviewed': false,
             'publishedAt': FieldValue.serverTimestamp(),
             'createdBy': user.uid,
           });
         } else {
-          await FirebaseFunctions.instanceFor(
-            region: 'us-central1',
-          ).httpsCallable('createHiddenAnnouncement').call({
-            ...fields,
-            'id': id,
-            'sendNotification': _sendNotification,
-            'reviewedPushTitle': _sendNotification ? _reviewedPushTitle : null,
-          });
+          await FirebaseFunctions.instanceFor(region: 'us-central1')
+              .httpsCallable('createHiddenAnnouncement')
+              .call({...fields, 'id': id, 'sendNotification': true});
         }
       } else {
         final reference = _storedHidden ? _hiddenRef : _publicRef;
@@ -812,6 +801,25 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
         _newImage == null &&
         !_removeCurrentImage &&
         (privatePreview || _existingImageUrl.isNotEmpty);
+    final visibilityAtBottom =
+        upgradedFirebaseBackend && widget.document == null;
+    final visibilityControl = SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('إظهار الإعلان للمستخدمين'),
+      subtitle: const Text('عند الإيقاف يبقى الإعلان ظاهرًا للمسؤولين فقط'),
+      value: _visible,
+      onChanged: _isSaving ? null : (value) => setState(() => _visible = value),
+    );
+    final descriptionField = TextFormField(
+      controller: _descriptionController,
+      maxLength: 2000,
+      maxLines: 5,
+      decoration: const InputDecoration(
+        labelText: 'تفاصيل الإعلان (اختياري)',
+        alignLabelWithHint: true,
+        border: OutlineInputBorder(),
+      ),
+    );
     return AlertDialog(
       title: Text(
         widget.document == null ? 'إضافة إعلان جديد' : 'تعديل الإعلان',
@@ -839,41 +847,8 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                     return null;
                   },
                 ),
-                if (upgradedFirebaseBackend) ...[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('إظهار الإعلان للمستخدمين'),
-                    subtitle: const Text(
-                      'عند الإيقاف يبقى الإعلان ظاهرًا للمسؤولين فقط',
-                    ),
-                    value: _visible,
-                    onChanged: _isSaving
-                        ? null
-                        : (value) => setState(() => _visible = value),
-                  ),
-                  if (widget.document == null)
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('إرسال إشعار للمستخدمين'),
-                      subtitle: !_visible
-                          ? const Text(
-                              'يفتح الإشعار قائمة الأخبار العامة ويبقى الإعلان مخفيًا.',
-                            )
-                          : null,
-                      value: _sendNotification,
-                      onChanged: _isSaving
-                          ? null
-                          : (value) => setState(() => _notifyChoice = value),
-                    ),
-                ],
-                if (widget.document == null && _sendNotification)
-                  NotificationTitleReview(
-                    controller: _titleController,
-                    reviewedTitle: _reviewedPushTitle,
-                    onChanged: _isSaving
-                        ? null
-                        : (value) => setState(() => _reviewedPushTitle = value),
-                  ),
+                if (upgradedFirebaseBackend && widget.document != null)
+                  visibilityControl,
                 if (upgradedFirebaseBackend && widget.document == null)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -898,17 +873,10 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                         ? 'أدخل رابط تسجيل آمنًا يبدأ بـ https'
                         : null,
                   ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _descriptionController,
-                  maxLength: 2000,
-                  maxLines: 5,
-                  decoration: const InputDecoration(
-                    labelText: 'تفاصيل الإعلان (اختياري)',
-                    alignLabelWithHint: true,
-                    border: OutlineInputBorder(),
-                  ),
-                ),
+                if (!visibilityAtBottom) ...[
+                  const SizedBox(height: 12),
+                  descriptionField,
+                ],
                 CheckboxListTile(
                   title: const Text('إعلان مهم'),
                   value: _isImportant,
@@ -965,6 +933,11 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                       style: TextStyle(color: Colors.red),
                     ),
                   ),
+                ],
+                if (visibilityAtBottom) ...[
+                  const SizedBox(height: 12),
+                  descriptionField,
+                  visibilityControl,
                 ],
               ],
             ),
