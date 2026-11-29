@@ -1,4 +1,4 @@
-import '../widgets/registration_privacy_actions.dart';
+import '../widgets/registration_guardian_notice.dart';
 
 import 'package:material_ui/material_ui.dart';
 

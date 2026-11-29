@@ -226,7 +226,7 @@ async function main() {
       {id:'fixture',path:'announcements/fixture/images/old.png'},secondToken)).status===403,
     'revoked administrator cannot request cover cleanup');
     for (const kind of ['Course','Activity']) {
-      const stale = await call('manage'+kind+'Registration',{action:'erase'},secondToken);
+      const stale = await call('decide'+kind+'Registration',{decision:'accepted'},secondToken);
       check(stale.status===403,'revoked staff cannot manage '+kind+' registrations');
     }
     check((await listUsers(token)).status===200,'remaining admin retains access');

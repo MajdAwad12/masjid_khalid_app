@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../auth/auth_gate.dart';
 import '../services/backend_release.dart';
 import 'course_status_badge.dart';
-import 'registration_privacy_actions.dart';
+import 'registration_guardian_notice.dart';
 import 'support_contact_card.dart' show normalizedSupportPhone;
 
 class RegistrationRoster extends StatefulWidget {
@@ -215,7 +215,7 @@ class _ParticipantCard extends StatelessWidget {
       return;
     }
     if (!const ['pending', 'accepted', 'rejected'].contains(status)) {
-      onUnavailable('لا يمكن اتخاذ قرار بشأن تسجيل منسحب أو غير مكتمل التحقق.');
+      onUnavailable('لا يمكن اتخاذ قرار بشأن تسجيل بهذه الحالة.');
       return;
     }
     if (status == decision) {
@@ -247,7 +247,7 @@ class _ParticipantCard extends StatelessWidget {
             'accepted' => 'تم قبول الطلب',
             'rejected' => 'تم رفض الطلب',
             'withdrawn' => 'منسحب',
-            'unverified' => 'بانتظار التحقق',
+            'cancelled' || 'canceled' => 'تم إلغاء التسجيل',
             _ => 'حالة غير معروفة',
           };
 
@@ -271,7 +271,7 @@ class _ParticipantCard extends StatelessWidget {
       final canSubmit = canChange &&
           status != decision && backendReady && !operationBusy;
       // Both actions stay visible. A completed decision can be corrected
-      // unless the registration is withdrawn, removed or unverified.
+      // unless the registration is withdrawn or removed.
       final foreground = color.withValues(
         alpha: selected || canSubmit ? 1 : 0.72,
       );

@@ -1,5 +1,38 @@
 # Android and iOS production rollout
 
+## Combined registration and reminder rollout for 1.0.0+4
+
+Use the following sequence for this change. Later sections describe earlier rollouts. Run the commands only during the approved release, from a clean checkout of the reviewed commit, with the locked Functions dependencies installed and the approved local `store-config.json` available for the Hosting predeploy hook.
+
+1. Update the 17 registration Functions. The two submit and two inbox callables retain their existing names and now require the secure inbox credential. The other targets apply the seat-count and decision-delivery changes. Installed clients predating the secure inbox need the mobile patch to submit and read registrations.
+
+   ```sh
+   firebase deploy --project masjid-khalid-app --only "functions:registerForCourse,functions:registerForActivity,functions:myCourseRegistrations,functions:myActivityRegistrations,functions:decideCourseRegistration,functions:decideActivityRegistration,functions:adminAddCourseParticipant,functions:adminAddActivityParticipant,functions:saveCourse,functions:saveActivity,functions:reconcileCourseCounts,functions:syncCourseDeviceToken,functions:syncActivityDeviceToken,functions:notifyAutomaticCourseDecision,functions:notifyAutomaticActivityDecision,functions:recoverCourseDecisionDelivery,functions:recoverActivityDecisionDelivery"
+   ```
+
+2. Deploy the six announcement and reminder Functions. `sendPublicReminder` is new. The other five coordinate notification delivery with announcement creation, visibility changes and image handling. Pause announcement publishing and visibility changes until all six targets finish updating.
+
+   ```sh
+   firebase deploy --project masjid-khalid-app --only "functions:sendPublicReminder,functions:notifyNewAnnouncement,functions:notifyHiddenAnnouncement,functions:createHiddenAnnouncement,functions:setAnnouncementHidden,functions:finishHiddenAnnouncementCover"
+   ```
+
+3. After confirming the updated registration endpoints are active, remove the two retired callables. Verify both names disappear from the Functions inventory. These commands remove endpoint deployments only.
+
+   ```sh
+   firebase functions:delete manageCourseRegistration manageActivityRegistration --region us-central1 --project masjid-khalid-app
+   firebase functions:list --project masjid-khalid-app
+   ```
+
+4. Republish the legal site. The Hosting hook regenerates the pages from the same Arabic text as the app. Verify that `/privacy` and `/terms` no longer describe manual verification. This rollout requires no Firestore rules, indexes or Storage rules deployment. Fictional registration cleanup is a separate operator action covered in [the seat recount procedure](REGISTRATION-PRIVACY.md#removing-fictional-records-in-firebase-console).
+
+   ```sh
+   firebase deploy --project masjid-khalid-app --only "hosting:legal"
+   ```
+
+5. Stage iOS and Android Shorebird patches against `1.0.0+4` from this same commit. Verify guest registration and status refresh on the originating installation, and verify foreground, background and tap behavior for a visible announcement, a hidden announcement and a notification-only reminder before promotion.
+
+## Earlier rollout checkpoints
+
 **Production is on hold for hosted staging and signed-device verification.** The previously prepared staging package is a subset of the full release. The zero-active-user assumption removes the old-client adoption phase. Existing production data and privacy controls still need verification.
 
 ## Google Play testing and TestFlight checkpoint
@@ -51,7 +84,7 @@ gcloud scheduler jobs delete firebase-schedule-deleteExpiredAnnouncements-us-cen
 gcloud scheduler jobs delete firebase-schedule-autoHideActivities-me-west1 --location=me-west1 --project=masjid-khalid-app
 ```
 
-6. Deploy the reviewed remaining backend under separate approval. In particular, update `saveActivity`, `registerForActivity`, `manageActivityRegistration`, `setAnnouncementHidden`, `notifyNewAnnouncement` and `notifyNewActivity` before distributing the updated clients. Keep both retired names out of every release inventory. In staging, create synthetic past-dated public, hidden, course and trip fixtures, exercise manual hide/restore/delete, verify cover revocation and check registration cutoffs. Observe for longer than the former fifteen-minute interval. In production use the read-only baseline and execution logs over the same interval, allowing for explicitly authorized edits. Stop if any unexpected deletion or visibility change appears. Roll back individual components only from a revision that also keeps the jobs retired.
+6. Deploy the reviewed remaining backend under separate approval. In particular, update `saveActivity`, `registerForActivity`, `setAnnouncementHidden`, `notifyNewAnnouncement` and `notifyNewActivity` before distributing the updated clients. Keep both retired names out of every release inventory. In staging, create synthetic past-dated public, hidden, course and trip fixtures, exercise manual hide/restore/delete, verify cover revocation and check registration cutoffs. Observe for longer than the former fifteen-minute interval. In production use the read-only baseline and execution logs over the same interval, allowing for explicitly authorized edits. Stop if any unexpected deletion or visibility change appears. Roll back individual components only from a revision that also keeps the jobs retired.
 
 Historical `expiresAt`, `hideAt` and `autoHiddenAt` values can remain in documents. Course start times and activity departure times can still close **registration**. Firestore rules keep the existing legacy timestamp validation and admin authorization. No content timestamp backfill, field purge or security-rule relaxation is needed. [Firebase scheduled Functions](https://firebase.google.com/docs/functions/schedule-functions) · [Firebase Function deletion](https://firebase.google.com/docs/functions/manage-functions#delete_functions) · [Cloud Scheduler pause](https://cloud.google.com/sdk/gcloud/reference/scheduler/jobs/pause) · [Firestore TTL policies](https://firebase.google.com/docs/firestore/ttl)
 
@@ -97,7 +130,7 @@ The historical observations below explain the local pre-upgrade diagnostic mode.
 | Announcements and support | The released Firestore rules match `7a0f6a3:firestore.rules` after line-ending normalization. They allow public announcement reads, omit `hidden_announcements`, and allow only `app_settings/home` under settings. The Android logs recorded permission denials on the private feed and support document. A combined error branch suppressed the working public stream for administrators. Pre-upgrade diagnostic builds use the original ordered news query. The support card listens to the exact support document in every build. Denied reads use the build-time contact. Upgraded builds show a separate private-feed error and retain server-confirmed public cards. Cached or locally pending news cannot populate either feed. |
 | Publishing | The deployed Functions inventory includes `saveCourse`, `saveActivity` and `saveHomework` in `us-central1`. It lacks `syncPublicInstallation` and `setAnnouncementHidden`. For enrolled installations the missing sync callable blocked new announcements and visible program/homework saves before their original writes. Pre-upgrade diagnostic builds skip enrollment, retain topic subscriptions, and omit visibility and recorded-lesson creation controls. |
 | Administrator counts | The released rules lack `course_counts` and `activity_counts` access. The pre-fix app logged the resulting permission denials. Pre-upgrade diagnostic builds read the original program counters for staff from server-confirmed program snapshots. Roster counts come from authorized registration records. Public screens do not show participant counts. |
-| Roster and program management | Both decision, manual-add and resend endpoints are deployed. The pre-upgrade UI supports pending decisions, correction of a previous decision and applicable resend. The deployed inventory lacks `manageCourseRegistration`, `manageActivityRegistration`, `deleteCourse` and `deleteActivity`. Their controls require the upgraded build. The app directs participants to the administration for status while verified in-app lookup is unavailable. All program writes still go through the original authorized endpoints. |
+| Roster and program management | Both decision, manual-add and resend endpoints are deployed. The pre-upgrade UI supports pending decisions, correction of a previous decision and applicable resend. The historical inventory lacked `deleteCourse` and `deleteActivity`. Their controls require the upgraded build. The app directs participants to the administration for status while verified in-app lookup is unavailable. All program writes still go through the original authorized endpoints. |
 | Intermittent missing record | Pre-upgrade decisions send the original document IDs and decision payload. Legacy handlers reject logical removal with `invalid-argument`. They can return `Registration not found.` for a missing parent, missing row or mismatched parent. Previously a missing callable also produced the missing-record UI. The client now distinguishes these errors. Seven days of Cloud Run request status metadata showed no HTTP errors for the two decision and two manual-add services. The specific reported row was not reproduced. |
 
 The Git commit at `caf5cef` already included some backend contracts absent from production. Its source is a compatibility fixture, not a deployment manifest. Firebase Functions inventory establishes the deployed names and regions. Neither it nor matching Firestore rules establishes byte-for-byte identity of the deployed Functions source.
@@ -114,7 +147,7 @@ An updated client shows its build-time contact while access is denied. After the
 
 - The six destinations keep their order, RTL layout, colors, and navigation indexes. Labels use 14-point type and 27-point icons. When the longest Arabic word or minimum touch target would exceed a column, destinations use additional rows in reading order. Safe-area insets remain outside the targets.
 - News supports title-only publishing, editable hidden items, and silent restoration. Existing announcement documents retain their IDs and original publication timestamps. New recorded lessons are announcements with `kind: recordedLesson` and an HTTPS `recordingUrl`. Open them in the news tab. This checkout had no existing recorded-lesson publisher. Older clients can display the announcement title.
-- Course and activity rosters offer قبول and رفض for pending requests, and حذف for removable records. The separate options menu retains withdrawal, verified device association, genuine data erasure, and applicable notification retry. Administrative removal keeps the record, marks `removed: true`, records `removedFrom`, and sets the established status `withdrawn`. New clients display تم حذفه. Older clients can display withdrawal. Private status lookup still requires device verification. When possible, removal sends a generic update to an unverified destination or a cancellation/removal message to a verified destination.
+- Course and activity rosters support pending decisions and corrections between accepted and rejected. Guest status is available immediately on the registering installation. See [registration privacy and seat maintenance](REGISTRATION-PRIVACY.md).
 - Settings uses the existing theme controller and login/account routes. The theme control is physically on the right and account access on the left. The support card listens to the exact public document `app_settings/support`. Missing data falls back to the build-time contact. An authorized administrator can set a name and a normalized telephone number. A stale concurrent edit fails so an earlier editor cannot overwrite a newer contact.
 
 ## Backend and compatibility
@@ -138,8 +171,8 @@ For the notification copy change, update these Functions together on `masjid-kha
 | Path | Firebase Functions |
 | --- | --- |
 | Public publication and publisher title review | `notifyNewAnnouncement`, `notifyNewCourse`, `notifyNewActivity`, `notifyNewHomework`, `saveCourse`, `saveActivity`, `saveHomework` |
-| Course decisions and recovery | `decideCourseRegistration`, `notifyAutomaticCourseDecision`, `recoverCourseDecisionDelivery`, `syncCourseDeviceToken`, `manageCourseRegistration` |
-| Activity and trip decisions and recovery | `decideActivityRegistration`, `notifyAutomaticActivityDecision`, `recoverActivityDecisionDelivery`, `syncActivityDeviceToken`, `manageActivityRegistration` |
+| Course decisions and recovery | `decideCourseRegistration`, `notifyAutomaticCourseDecision`, `recoverCourseDecisionDelivery`, `syncCourseDeviceToken` |
+| Activity and trip decisions and recovery | `decideActivityRegistration`, `notifyAutomaticActivityDecision`, `recoverActivityDecisionDelivery`, `syncActivityDeviceToken` |
 
 #### Firebase production
 
@@ -147,7 +180,7 @@ Run from a clean checkout of the reviewed commit with the approved `store-config
 
 ```sh
 firebase deploy --project masjid-khalid-app --only "hosting:legal"
-firebase deploy --project masjid-khalid-app --only "functions:notifyNewAnnouncement,functions:notifyNewCourse,functions:notifyNewActivity,functions:notifyNewHomework,functions:saveCourse,functions:saveActivity,functions:saveHomework,functions:decideCourseRegistration,functions:notifyAutomaticCourseDecision,functions:recoverCourseDecisionDelivery,functions:syncCourseDeviceToken,functions:manageCourseRegistration,functions:decideActivityRegistration,functions:notifyAutomaticActivityDecision,functions:recoverActivityDecisionDelivery,functions:syncActivityDeviceToken,functions:manageActivityRegistration"
+firebase deploy --project masjid-khalid-app --only "functions:notifyNewAnnouncement,functions:notifyNewCourse,functions:notifyNewActivity,functions:notifyNewHomework,functions:saveCourse,functions:saveActivity,functions:saveHomework,functions:decideCourseRegistration,functions:notifyAutomaticCourseDecision,functions:recoverCourseDecisionDelivery,functions:syncCourseDeviceToken,functions:decideActivityRegistration,functions:notifyAutomaticActivityDecision,functions:recoverActivityDecisionDelivery,functions:syncActivityDeviceToken"
 ```
 
 Check the notice at [the public privacy page](https://masjid-khalid-legal.web.app/privacy). Existing apps receive the server copy. Publishing a reviewed public title requires the updated editor. Android uses the patched handler to show the decision body in the foreground.

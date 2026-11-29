@@ -7,6 +7,8 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../widgets/masjid_media.dart';
 
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -544,6 +546,11 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
+  final _reminderController = TextEditingController();
+  bool _reminder = false;
+  String? _submittedReminder;
+  String? _reminderRequestId;
+  String? _reminderError;
   bool recordedLesson = false;
   String recordingUrl = '';
   bool _isImportant = false;
@@ -594,6 +601,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   void dispose() {
     _titleController.dispose();
     _descriptionController.dispose();
+    _reminderController.dispose();
     super.dispose();
   }
 
@@ -671,6 +679,53 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
       }
     } on FirebaseException {
       // Cleanup is best effort. Preserve the outcome of the Firestore save.
+    }
+  }
+
+  Future<void> _sendReminder() async {
+    if (_isSaving || !_formKey.currentState!.validate()) return;
+    setState(() {
+      _isSaving = true;
+      _reminderError = null;
+    });
+    final text = _reminderController.text;
+    try {
+      if (_submittedReminder != text) {
+        final random = Random.secure();
+        _reminderRequestId = List.generate(
+          16,
+          (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+        ).join();
+        _submittedReminder = text;
+      }
+      await PublicInstallation.confirmPublisher();
+      final result = await FirebaseFunctions.instanceFor(region: 'us-central1')
+          .httpsCallable(
+            'sendPublicReminder',
+            options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
+          )
+          .call({'requestId': _reminderRequestId, 'description': text});
+      final sent = result.data['sent'] as int;
+      final unsuccessful = result.data['unsuccessful'] as int;
+      if (!mounted) return;
+      _showError(
+        unsuccessful > 0
+            ? 'أُرسل التذكير إلى $sent جهاز. تعذّر تأكيد الإرسال إلى $unsuccessful جهاز.'
+            : sent == 0
+            ? 'لا توجد أجهزة مؤهلة لاستلام التذكير.'
+            : 'تم إرسال التذكير إلى $sent جهاز.',
+      );
+      Navigator.of(context).pop();
+    } on FirebaseFunctionsException catch (error) {
+      _reminderError = error.details == 'privacy'
+          ? 'احذف معلومات الاتصال الخاصة من نص التذكير.'
+          : error.code == 'permission-denied' || error.code == 'unauthenticated'
+          ? 'إرسال التذكيرات متاح للمسؤولين فقط.'
+          : 'تعذّر تأكيد الإرسال. أعد المحاولة بنفس النص لاستكماله.';
+    } catch (_) {
+      _reminderError = 'تعذّر تأكيد الإرسال. أعد المحاولة بنفس النص لاستكماله.';
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -829,9 +884,13 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
         border: OutlineInputBorder(),
       ),
     );
-    return AlertDialog(
+    final dialog = AlertDialog(
       title: Text(
-        widget.document == null ? 'إضافة إعلان جديد' : 'تعديل الإعلان',
+        _reminder
+            ? 'إرسال تذكير'
+            : widget.document == null
+            ? 'إضافة إعلان جديد'
+            : 'تعديل الإعلان',
       ),
       content: SingleChildScrollView(
         child: SizedBox(
@@ -842,111 +901,158 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextFormField(
-                  controller: _titleController,
-                  maxLength: 120,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'عنوان الإعلان',
-                    border: OutlineInputBorder(),
+                if (widget.document == null && upgradedFirebaseBackend) ...[
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('إعلان')),
+                      ButtonSegment(value: true, label: Text('تذكير')),
+                    ],
+                    selected: {_reminder},
+                    onSelectionChanged: _isSaving
+                        ? null
+                        : (choice) => setState(() => _reminder = choice.single),
                   ),
-                  validator: (value) {
-                    final title = (value ?? '').trim();
-                    if (title.isEmpty) return 'يرجى إدخال عنوان الإعلان';
-                    return null;
-                  },
-                ),
-                if (upgradedFirebaseBackend && widget.document != null)
-                  visibilityControl,
-                if (upgradedFirebaseBackend && widget.document == null)
+                  const SizedBox(height: 12),
+                ],
+                if (_reminder) ...[
+                  TextFormField(
+                    key: const ValueKey('reminder-description'),
+                    controller: _reminderController,
+                    enabled: !_isSaving,
+                    minLines: 3,
+                    maxLines: 6,
+                    decoration: const InputDecoration(
+                      labelText: 'وصف التذكير',
+                      alignLabelWithHint: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'يرجى إدخال وصف التذكير';
+                      }
+                      if (utf8.encode(jsonEncode(value)).length > 3500) {
+                        return 'نص التذكير أطول من الحد المسموح للإشعار';
+                      }
+                      return null;
+                    },
+                  ),
+                  if (_reminderError != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _reminderError!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                ] else ...[
+                  TextFormField(
+                    controller: _titleController,
+                    maxLength: 120,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'عنوان الإعلان',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) {
+                      final title = (value ?? '').trim();
+                      if (title.isEmpty) return 'يرجى إدخال عنوان الإعلان';
+                      return null;
+                    },
+                  ),
+                  if (upgradedFirebaseBackend && widget.document != null)
+                    visibilityControl,
+                  if (upgradedFirebaseBackend && widget.document == null)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('درس مسجّل'),
+                      value: recordedLesson,
+                      onChanged: _isSaving
+                          ? null
+                          : (value) =>
+                                setState(() => recordedLesson = value == true),
+                    ),
+                  if (recordedLesson)
+                    TextFormField(
+                      initialValue: recordingUrl,
+                      maxLength: 2048,
+                      textDirection: TextDirection.ltr,
+                      keyboardType: TextInputType.url,
+                      decoration: const InputDecoration(
+                        labelText: 'رابط التسجيل',
+                      ),
+                      onChanged: (v) => recordingUrl = v,
+                      validator: (v) => _recordingUri(v ?? '') == null
+                          ? 'أدخل رابط تسجيل آمنًا يبدأ بـ https'
+                          : null,
+                    ),
+                  if (!visibilityAtBottom) ...[
+                    const SizedBox(height: 12),
+                    descriptionField,
+                  ],
                   CheckboxListTile(
+                    title: const Text('إعلان مهم'),
+                    value: _isImportant,
+                    activeColor: AnnouncementColors.gold,
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('درس مسجّل'),
-                    value: recordedLesson,
                     onChanged: _isSaving
                         ? null
                         : (value) =>
-                              setState(() => recordedLesson = value == true),
+                              setState(() => _isImportant = value ?? false),
                   ),
-                if (recordedLesson)
-                  TextFormField(
-                    initialValue: recordingUrl,
-                    maxLength: 2048,
-                    textDirection: TextDirection.ltr,
-                    keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: 'رابط التسجيل',
-                    ),
-                    onChanged: (v) => recordingUrl = v,
-                    validator: (v) => _recordingUri(v ?? '') == null
-                        ? 'أدخل رابط تسجيل آمنًا يبدأ بـ https'
-                        : null,
-                  ),
-                if (!visibilityAtBottom) ...[
-                  const SizedBox(height: 12),
-                  descriptionField,
-                ],
-                CheckboxListTile(
-                  title: const Text('إعلان مهم'),
-                  value: _isImportant,
-                  activeColor: AnnouncementColors.gold,
-                  contentPadding: EdgeInsets.zero,
-                  onChanged: _isSaving
-                      ? null
-                      : (value) =>
-                            setState(() => _isImportant = value ?? false),
-                ),
-                const SizedBox(height: 6),
-                OutlinedButton.icon(
-                  onPressed: _isSaving ? null : _pickImage,
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  label: Text(
-                    _newImage != null || showOldImage
-                        ? 'تغيير الصورة'
-                        : 'إضافة صورة (اختياري)',
-                  ),
-                ),
-                if (_newImage != null || showOldImage) ...[
-                  const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: _newImage != null
-                        ? Image.memory(
-                            _newImage!,
-                            height: 150,
-                            width: double.infinity,
-                            fit: BoxFit.contain,
-                          )
-                        : privatePreview
-                        ? MosqueStoredImage(
-                            path: _existingImagePath,
-                            height: 150,
-                          )
-                        : Image.network(
-                            _existingImageUrl,
-                            height: 150,
-                            width: double.infinity,
-                            fit: BoxFit.contain,
-                          ),
-                  ),
-                  TextButton.icon(
-                    onPressed: _isSaving
-                        ? null
-                        : () => setState(() {
-                            _newImage = null;
-                            _removeCurrentImage = true;
-                          }),
-                    icon: const Icon(Icons.close, color: Colors.red),
-                    label: const Text(
-                      'إزالة الصورة',
-                      style: TextStyle(color: Colors.red),
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    onPressed: _isSaving ? null : _pickImage,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    label: Text(
+                      _newImage != null || showOldImage
+                          ? 'تغيير الصورة'
+                          : 'إضافة صورة (اختياري)',
                     ),
                   ),
-                ],
-                if (visibilityAtBottom) ...[
-                  const SizedBox(height: 12),
-                  descriptionField,
-                  visibilityControl,
+                  if (_newImage != null || showOldImage) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: _newImage != null
+                          ? Image.memory(
+                              _newImage!,
+                              height: 150,
+                              width: double.infinity,
+                              fit: BoxFit.contain,
+                            )
+                          : privatePreview
+                          ? MosqueStoredImage(
+                              path: _existingImagePath,
+                              height: 150,
+                            )
+                          : Image.network(
+                              _existingImageUrl,
+                              height: 150,
+                              width: double.infinity,
+                              fit: BoxFit.contain,
+                            ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _isSaving
+                          ? null
+                          : () => setState(() {
+                              _newImage = null;
+                              _removeCurrentImage = true;
+                            }),
+                      icon: const Icon(Icons.close, color: Colors.red),
+                      label: const Text(
+                        'إزالة الصورة',
+                        style: TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ],
+                  if (visibilityAtBottom) ...[
+                    const SizedBox(height: 12),
+                    descriptionField,
+                    visibilityControl,
+                  ],
                 ],
               ],
             ),
@@ -959,7 +1065,11 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
           child: const Text('إلغاء'),
         ),
         ElevatedButton(
-          onPressed: _isSaving ? null : _save,
+          onPressed: _isSaving
+              ? null
+              : _reminder
+              ? _sendReminder
+              : _save,
           style: ElevatedButton.styleFrom(
             backgroundColor: AnnouncementColors.gold,
             foregroundColor: Colors.white,
@@ -971,13 +1081,16 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Text(
-                  widget.document != null
+                  _reminder
+                      ? 'إرسال'
+                      : widget.document != null
                       ? 'حفظ التعديلات'
                       : (_visible ? 'نشر الإعلان' : 'حفظ الإعلان المخفي'),
                 ),
         ),
       ],
     );
+    return _reminder ? PopScope(canPop: !_isSaving, child: dialog) : dialog;
   }
 }
 

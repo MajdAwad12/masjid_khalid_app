@@ -57,7 +57,11 @@ class PublicNotificationsService with widgets.WidgetsBindingObserver {
     }
 
     _foregroundSubscription ??= FirebaseMessaging.onMessage.listen((message) {
-      if (message.data['type'] != 'new_public_item' || Platform.isIOS) return;
+      final type = message.data['type'];
+      if (Platform.isIOS ||
+          (type != 'new_public_item' && type != 'public_reminder')) {
+        return;
+      }
       final title = message.notification?.title ?? 'خبر جديد من المسجد';
       final body = message.notification?.body ?? '';
       courseMessengerKey.currentState?.showSnackBar(

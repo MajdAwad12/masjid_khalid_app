@@ -104,7 +104,9 @@ function makeAnnouncementVisibility({db, requireAdmin}) {
   async function move(tx, from, to, data) {
     const receipt = db.collection("security_public_notification_deliveries")
         .doc("announcements_" + from.id);
-    if (!(await tx.get(receipt)).exists) {
+    // News moves cannot publish on their own. Leave the ledger available
+    // for an original creation event that hasn't reached the trigger yet.
+    if (data.kind === "recordedLesson" && !(await tx.get(receipt)).exists) {
       tx.create(receipt, {state: "suppressed"});
     }
     tx.create(to, data);
@@ -212,7 +214,8 @@ function makeAnnouncementVisibility({db, requireAdmin}) {
           typeof title !== "string" || !title.trim() || title.length > 120 ||
           typeof description !== "string" || description.length > 2000 ||
           typeof isImportant !== "boolean" ||
-          typeof sendNotification !== "boolean" ||
+          (recordingUrl !== undefined &&
+          typeof sendNotification !== "boolean") ||
           (imagePath !== "" && !owned(id, imagePath))) {
         throw new HttpsError("invalid-argument", "Invalid announcement.");
       }
@@ -229,6 +232,7 @@ function makeAnnouncementVisibility({db, requireAdmin}) {
           throw new HttpsError("invalid-argument", "Invalid recording.");
         }
       }
+      const notify = !recordingUrl || sendNotification;
       const hidden = hiddenRef(id);
       const receipt = db.collection("security_public_notification_deliveries")
           .doc("announcements_" + id);
@@ -244,9 +248,8 @@ function makeAnnouncementVisibility({db, requireAdmin}) {
           pushTitleReviewed: reviewedPushTitle === title.trim(),
           ...(recordingUrl ? {kind: "recordedLesson", recordingUrl} : {})});
         tx.create(receipt, {
-          state: sendNotification ? "hidden-requested" : "suppressed",
-          ...(sendNotification ? {requestedAt: FieldValue.serverTimestamp()} :
-            {}),
+          state: notify ? "hidden-requested" : "suppressed",
+          ...(notify ? {requestedAt: FieldValue.serverTimestamp()} : {}),
         });
       });
       return {id};

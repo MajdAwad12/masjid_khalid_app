@@ -3,30 +3,18 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'registration_credential.dart';
 
 class RegistrationInbox {
-  const RegistrationInbox(this.entries, this.reference);
+  const RegistrationInbox(this.entries);
 
-  factory RegistrationInbox.fromPage(Map<String, dynamic> page) {
-    final reference = page['reference'];
-    final needsReference = page['needsLegacyVerification'] != false;
-    if (needsReference &&
-        (reference is! String ||
-            !RegExp(r'^[0-9a-f]{12}$').hasMatch(reference))) {
-      return const RegistrationInbox([], '');
-    }
-    final rows = (page['registrations'] as List)
-        .whereType<Map>()
-        .where(
-          (item) =>
-              item['installationAccess'] == true ||
-              item['deviceVerified'] == true,
-        )
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList();
-    return RegistrationInbox(rows, needsReference ? reference as String : '');
-  }
+  factory RegistrationInbox.fromPage(Map<String, dynamic> page) =>
+      RegistrationInbox(
+        (page['registrations'] as List)
+            .whereType<Map>()
+            .where((item) => item['installationAccess'] == true)
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList(),
+      );
 
   final List<Map<String, dynamic>> entries;
-  final String reference;
 }
 
 Future<void> _readPages(
@@ -54,17 +42,14 @@ Future<RegistrationInbox> readRegistrationInbox(
   String deviceKey,
 ) async {
   final entries = <Map<String, dynamic>>[];
-  var reference = '';
   await _readPages(
     endpoint,
     {'deviceKey': deviceKey, 'inboxKey': await registrationCredential()},
     (page) {
-      final verified = RegistrationInbox.fromPage(page);
-      if (verified.reference.isNotEmpty) reference = verified.reference;
-      entries.addAll(verified.entries);
+      entries.addAll(RegistrationInbox.fromPage(page).entries);
     },
   );
-  return RegistrationInbox(entries, reference);
+  return RegistrationInbox(entries);
 }
 
 Future<void> submitRegistration(
@@ -87,28 +72,3 @@ Future<void> syncRegistrationToken(
   String deviceKey,
   String token,
 ) => _readPages(endpoint, {'deviceKey': deviceKey, 'fcmToken': token}, (_) {});
-
-Future<Map<String, dynamic>> manageRegistration({
-  required bool course,
-  required String parentId,
-  required String registrationId,
-  required String action,
-  String? generation,
-  String? reference,
-  bool identityChecked = false,
-}) async {
-  final functions = FirebaseFunctions.instanceFor(region: 'us-central1');
-  final result = await functions
-      .httpsCallable(
-        course ? 'manageCourseRegistration' : 'manageActivityRegistration',
-      )
-      .call({
-        (course ? 'courseId' : 'activityId'): parentId,
-        'registrationId': registrationId,
-        'action': action,
-        'identityChecked': identityChecked,
-        'generation': ?generation,
-        'reference': ?reference,
-      });
-  return Map<String, dynamic>.from(result.data as Map);
-}

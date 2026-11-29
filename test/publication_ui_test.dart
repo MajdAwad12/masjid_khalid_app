@@ -178,7 +178,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(AdminRecoveryEmailCard), findsOneWidget);
-      expect(find.text('خصوصية التسجيلات'), upgradedFirebaseBackend ? findsOneWidget : findsNothing);
+      expect(find.text('خصوصية التسجيلات'), findsNothing);
       await tester.tap(find.text('تغيير كلمة المرور'));
       await tester.pumpAndSettle();
       expect(find.byType(ChangeAdminPasswordDialog), findsOneWidget);

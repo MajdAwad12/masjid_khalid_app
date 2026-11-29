@@ -9,7 +9,7 @@ Required behavior:
 - accepted -> rejected (releases a seat)
 - rejected -> accepted (only if capacity and installation limits allow it)
 - existing selected decision: no change
-- removed/withdrawn/unverified: cannot be changed via roster
+- removed/withdrawn: cannot be changed via roster
 - current status always sent as expectedStatus; server rejects stale state
 - manual addition remains available
 - compact pastel buttons and white cards in light mode remain intact

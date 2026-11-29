@@ -9,13 +9,12 @@ const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
 const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
-const {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage, inboxKeyHash, syncPage,
+const {applyParticipantDecision, inboxPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
-  installationAllowance} =
+  installationAllowance, checkCapacityChange} =
     require("./registration_capacity");
 const logger = require("firebase-functions/logger");
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -148,9 +147,6 @@ function makeActivityFunctions({db, requireAdmin}) {
         "activity_registrations"),
     recoverActivityDecisionDelivery: recoverDecisionUpdates(db,
         "activity_registrations"),
-    manageActivityRegistration: staffRegistrationAction({db, requireAdmin,
-      kind: "activity", parentId: requireId, regId: requireRegId,
-    }),
     saveActivity: onCall({region: "us-central1", maxInstances: 10},
         async (req) => {
           const uid = await requireAdmin(req);
@@ -163,6 +159,7 @@ function makeActivityFunctions({db, requireAdmin}) {
               throw new HttpsError("not-found", "Activity not found.");
             }
             if (existing.exists) {
+              await checkCapacityChange(tx, existing, item.capacity);
               tx.update(ref, {...item, updatedBy: uid,
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
@@ -248,7 +245,7 @@ function makeActivityFunctions({db, requireAdmin}) {
             tx.create(ref, {activityId: id,
               activityTitle: act.get("title") || "", fullName, phone,
               deviceKeyHash: hashKey, fcmToken,
-              ...(inboxHash ? {inboxKeyHash: inboxHash} : {}),
+              inboxKeyHash: inboxHash,
               ...initialRegistration(status), source: "public",
               createdAt: FieldValue.serverTimestamp(),
             });
@@ -306,7 +303,7 @@ function makeActivityFunctions({db, requireAdmin}) {
     myActivityRegistrations: onCall({region: "us-central1", maxInstances: 10},
         async (req) => {
           const keyHash = deviceHash(req.data?.deviceKey);
-          const snapshot = await verifiedPage(db, "activity_registrations",
+          const snapshot = await inboxPage(db, "activity_registrations",
               keyHash, req.data?.cursor, req.data?.inboxKey);
           const ids = [...new Set(snapshot.docs.map((x) => x.get("activityId"))
               .filter((id) => typeof id === "string"))];
@@ -315,16 +312,12 @@ function makeActivityFunctions({db, requireAdmin}) {
             const doc = await activities.doc(id).get();
             if (doc.exists) titles.set(id, doc.get("title") || "");
           }));
-          const legacy = !req.data?.inboxKey ||
-            snapshot.needsLegacyVerification;
-          const reference = legacy ? verificationReference(keyHash) : null;
           return {
-            reference,
-            needsLegacyVerification: snapshot.needsLegacyVerification,
+            // Earlier secure clients need this flag to display these rows.
+            needsLegacyVerification: false,
             nextCursor: snapshot.nextCursor,
             registrations: snapshot.docs.map((doc) => ({
-              deviceVerified: doc.get("deviceVerified") === true,
-              installationAccess: Boolean(doc.get("inboxKeyHash")),
+              installationAccess: true,
               activityId: doc.get("activityId"),
               activityTitle: titles.get(doc.get("activityId")) ||
               doc.get("activityTitle") || "",

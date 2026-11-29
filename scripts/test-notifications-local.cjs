@@ -50,6 +50,7 @@ class Database {
     const query={
       doc:id=>this.ref(name,id),
       where(field,op,value){assert.equal(op,'==');filters.push([field,value]);return query;},
+      select(){return query;},
       orderBy(){return query;},
       startAfter(id){cursor=id;return query;},
       limit(n){size=n;return query;},
@@ -62,7 +63,7 @@ class Database {
   batch(){const actions=[];return {update:(ref,values)=>actions.push([ref,values]),
     commit:async()=>{for(const [ref,values] of actions)Object.assign(this.table(ref.name).get(ref.id),values);}};}
   async runTransaction(fn){const tx={
-    get:async(ref)=>this.snapshot(ref.name,ref.id),
+    get:async(ref)=>ref.name ? this.snapshot(ref.name,ref.id) : ref.get(),
     update:(ref,values)=>Object.assign(this.table(ref.name).get(ref.id),values),
     delete:ref=>this.table(ref.name).delete(ref.id),
     set:(ref,values)=>this.table(ref.name).set(ref.id,{...values}),
@@ -85,7 +86,7 @@ async function testDecisionRecovery(kind){
   const itemId=isCourse?'courseId':'activityId';
   const secret=hash(isCourse?`course-device\0${deviceKey}`:`activity-installation\0${deviceKey}`);
   const id='b'.repeat(64);
-  db.table(collection).set(id,{[itemId]:'C12345678901',deviceKeyHash:secret,deviceVerified:true,
+  db.table(collection).set(id,{[itemId]:'C12345678901',deviceKeyHash:secret,inboxKeyHash:hash("registration-inbox-v1\0"+deviceKey),
     status:'accepted',decidedBy:'admin',notificationState:'no-token',fcmToken:null,
     fullName:'Test Participant',activityTitle:'Trip',courseTitle:'Course'});
   const make=isCourse?courses.makeCourseFunctions:activities.makeActivityFunctions;
@@ -116,7 +117,7 @@ async function testDecisionRecovery(kind){
   assert.deepEqual(delivered.at(-1).notification,rejected);
 
   const row=db.table(collection).get(id);
-  Object.assign(row,{notificationState:'ready',notificationAttempts:0,deviceVerified:false});
+  Object.assign(row,{notificationState:'ready',notificationAttempts:0});
   const hidden=delivered.length;
   await fn.handle({data});
   assert.equal(delivered.length,hidden+1);
@@ -178,9 +179,9 @@ async function testDecisionRecovery(kind){
   assert.equal(delivered.at(-1).token,rotated);
   assert.equal(delivered.length,noExtra+2);
   for (const from of ['pending','accepted']) {
-    Object.assign(row,{status:'withdrawn',removed:true,removedFrom:from,deviceVerified:true,notificationState:'ready',notificationAttempts:0});
+    Object.assign(row,{status:'withdrawn',removed:true,removedFrom:from,notificationState:'ready',notificationAttempts:0});
     await worker.handle(event);
-    assert.match(delivered.at(-1).notification.body,from==='accepted'? /أُلغيت المشاركة/ : /أُزيل الطلب/);
+    assert.equal(delivered.at(-1).notification.body,'افتح التطبيق للاطلاع على التحديث.');
     assert.equal(delivered.at(-1).data.type,'registration_update');
   }
   // Exercise the real decision callable through both reversals and replay.
@@ -188,7 +189,7 @@ async function testDecisionRecovery(kind){
   const parents=isCourse?'courses':'activities';
   db.table(parents).set(programId,{capacity:10});
   db.table(kind+'_counts').set(programId,{pendingCount:1,acceptedCount:0,rejectedCount:0});
-  Object.assign(row,{status:'pending',removed:false,deviceVerified:true,phone:'0501234567'});
+  Object.assign(row,{status:'pending',removed:false,phone:'0501234567'});
   const decide=isCourse?functions.decideCourseRegistration:functions.decideActivityRegistration;
   const decideFrom=(expectedStatus,decision)=>decide.handle({data:{
     [itemId]:programId,registrationId:id,expectedStatus,decision}});
@@ -235,7 +236,7 @@ async function testDecisionRecovery(kind){
   assert.equal(row.fcmToken,rotated);
   assert.equal(delivered.length,beforeLateFailure+1);
   assert.deepEqual(delivered.at(-1).notification,accepted);
-  console.log(`PASS ${kind}: Arabic decisions, both reversals, preverification and automatic delivery, rotation, bounded retries and deduplication`);
+  console.log(`PASS ${kind}: Arabic decisions, both reversals, registration and automatic delivery, rotation, bounded retries and deduplication`);
 }
 
 async function testPublisherSaves() {
@@ -311,13 +312,13 @@ async function testPublic(){
     const sends=delivered.slice(start);
     assert.deepEqual(sends.map(m=>m.token).sort(), ['silent','deleted'].includes(mode)?[]:[tokens[2],tokens[3],tokens[4]].sort(),mode);
     for (const message of sends) {
-      assert.deepEqual(message.notification,{title:'تذكير:',
+      assert.deepEqual(message.notification,{title:'إعلان جديد من المسجد:',
         body:['reviewed','restored'].includes(mode)?record.title:'تنويه من إدارة المسجد.'});
       assert.deepEqual(message.data,{type:'new_public_item',section:'1',kind:'announcements'});
     }
   }
   const beforeSilent=delivered.length;
-  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,sendNotification:false}));
+  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,kind:'recordedLesson',sendNotification:false}));
   assert.equal(delivered.length,beforeSilent);
   for (const [kind, trigger] of [['courses', 'notifyNewCourse'], ['activities', 'notifyNewActivity']]) {
     const delayed=event(kind,published);

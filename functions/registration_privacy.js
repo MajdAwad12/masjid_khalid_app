@@ -1,7 +1,7 @@
 "use strict";
 /* eslint-disable require-jsdoc */
 const crypto = require("node:crypto");
-const {onCall, HttpsError} = require("firebase-functions/v2/https");
+const {HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentCreated, onDocumentUpdated} =
     require("firebase-functions/v2/firestore");
 const {FieldPath, FieldValue} = require("firebase-admin/firestore");
@@ -14,10 +14,6 @@ const pageSize = 50;
 const digest = (value) => crypto.createHash("sha256").update(value)
     .digest("hex");
 
-function verificationReference(keyHash) {
-  return digest("staff-reference:" + keyHash).slice(0, 12);
-}
-
 function newDecision() {
   return {notificationState: "ready", notificationAttempts: 0,
     notificationAttemptId: null};
@@ -27,7 +23,7 @@ function canNotify(doc) {
   return doc.exists && Boolean(doc.get("deviceKeyHash")) &&
     finalStates.includes(doc.get("status")) &&
     (doc.get("status") !== "withdrawn" || doc.get("removed") === true ||
-    doc.get("deviceVerified") === true) &&
+    Boolean(doc.get("inboxKeyHash"))) &&
     (doc.get("decidedBy") !== "automatic" ||
     doc.get("notifyAutomatic") === true);
 }
@@ -44,12 +40,8 @@ function registrationNotification(doc) {
     return {title: decision + " طلب التسجيل",
       body: `تم ${decision} طلب تسجيلك في ${program}.`};
   }
-  const removedFrom = doc.get("deviceVerified") && doc.get("removedFrom");
   return {title: "تحديث بشأن التسجيل",
-    body: removedFrom === "accepted" ?
-      "أُلغيت المشاركة. افتح التطبيق لمراجعة التحديث." :
-      removedFrom ? "أُزيل الطلب. افتح التطبيق لمراجعة التحديث." :
-      "افتح التطبيق للاطلاع على التحديث."};
+    body: "افتح التطبيق للاطلاع على التحديث."};
 }
 
 // Reserve a specific decision before contacting FCM. An ambiguous hand-off
@@ -175,48 +167,25 @@ function recoverDecisionCreates(db, collection) {
 }
 
 function inboxKeyHash(key) {
-  // Installed clients before secure inboxes.
-  if (key === undefined) return null;
   if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) {
     throw new HttpsError("invalid-argument", "Invalid inbox credential.");
   }
   return digest("registration-inbox-v1\0" + key);
 }
 
-async function verifiedPage(db, collection, keyHash, cursor, inboxKey) {
-  const proof = inboxKeyHash(inboxKey);
-  let query = db.collection(collection).where("deviceKeyHash", "==", keyHash);
-  if (!proof) query = query.where("deviceVerified", "==", true);
-  query = query.orderBy(FieldPath.documentId());
+async function inboxPage(db, collection, keyHash, cursor, key) {
+  let query = db.collection(collection)
+      .where("deviceKeyHash", "==", keyHash)
+      .where("inboxKeyHash", "==", inboxKeyHash(key))
+      .orderBy(FieldPath.documentId());
   if (cursor != null) {
     if (typeof cursor !== "string" || !/^[a-f0-9]{64}$/.test(cursor)) {
       throw new HttpsError("invalid-argument", "Invalid page cursor.");
     }
     query = query.startAfter(cursor);
   }
-  // Never grant or transfer access on a duplicate submission. The digest is
-  // bound at creation, independently of the staff flag used by seat limits.
-  const docs = [];
-  let needsLegacyVerification = false;
-  for (;;) {
-    const snapshot = await query.limit(pageSize).get();
-    for (const row of snapshot.docs) {
-      const stored = row.get("inboxKeyHash");
-      if (stored === undefined && row.get("deviceVerified") !== true) {
-        needsLegacyVerification = true;
-      } else if (stored === undefined || (proof && stored === proof)) {
-        docs.push(row);
-        // Only return a cursor for a record the caller may actually see.
-        if (docs.length === pageSize) {
-          return {docs, needsLegacyVerification, nextCursor: row.id};
-        }
-      }
-    }
-    if (snapshot.size < pageSize) {
-      return {docs, needsLegacyVerification, nextCursor: null};
-    }
-    query = query.startAfter(snapshot.docs.at(-1));
-  }
+  const {docs} = await query.limit(pageSize).get();
+  return {docs, nextCursor: docs.length === pageSize ? docs.at(-1).id : null};
 }
 
 async function syncPage(db, collection, keyHash, token) {
@@ -262,94 +231,19 @@ async function applyParticipantDecision(tx, program, row, decision, uid,
   if (expectedStatus !== undefined && old !== expectedStatus) {
     throw new HttpsError("failed-precondition", "Registration changed.");
   }
-  if ((!counted.includes(old) && !(removing && old === "unverified"))) {
+  if (!counted.includes(old)) {
     throw new HttpsError("failed-precondition", "Invalid state.");
   }
   if (!removing && old === decision) return false;
   const next = removing ? "withdrawn" : decision;
   await changeSeats(tx, program, old, next,
-      {device: row.get("deviceVerified") ? null : row.get("deviceKeyHash")});
+      {device: row.get("deviceKeyHash")});
   tx.update(row.ref, {status: next, removed: removing,
     ...(removing ? {removedFrom: old} : {}), decidedBy: uid, updatedBy: uid,
     decidedAt: FieldValue.serverTimestamp(), ...newDecision()});
   return true;
 }
 
-function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
-  return onCall({region: "us-central1", maxInstances: 10}, async (req) => {
-    const uid = await requireAdmin(req);
-    const data = req.data || {};
-    const field = kind + "Id";
-    const id = parentId(data[field]);
-    const parent = db.collection(kind === "course" ? "courses" : "activities")
-        .doc(id);
-    const ref = db.collection(kind + "_registrations")
-        .doc(regId(data.registrationId));
-    const action = data.action;
-    if (!["prepare", "verify", "withdraw", "erase"].includes(action)) {
-      throw new HttpsError("invalid-argument", "Invalid action.");
-    }
-    if (action !== "prepare" && (data.identityChecked !== true ||
-        typeof data.generation !== "string" || !data.generation)) {
-      throw new HttpsError("failed-precondition", "Verification required.");
-    }
-    const result = await db.runTransaction(async (tx) => {
-      const [doc, program] = await Promise.all([tx.get(ref), tx.get(parent)]);
-      if (!doc.exists && action === "erase") return {changed: false};
-      if (!doc.exists || doc.get(field) !== id || !program.exists) {
-        throw new HttpsError("not-found", "Registration unavailable.");
-      }
-      const generation = doc.createTime.seconds + ":" +
-          doc.createTime.nanoseconds;
-      if (action === "prepare") return {generation};
-      if (data.generation !== generation) {
-        throw new HttpsError("failed-precondition", "Registration changed.");
-      }
-      const old = doc.get("status");
-      if (action === "erase") {
-        await changeSeats(tx, program, old, null, {recount: true});
-        tx.delete(ref);
-        return {changed: true};
-      }
-      if (action === "withdraw") {
-        if (old === "withdrawn") return {changed: false};
-        if (counted.includes(old)) await changeSeats(tx, program, old, null);
-        tx.update(ref, {status: "withdrawn", decidedBy: uid,
-          decidedAt: FieldValue.serverTimestamp(), ...newDecision()});
-        return {changed: true};
-      }
-      const key = doc.get("deviceKeyHash");
-      if (!key || data.reference !== verificationReference(key)) {
-        throw new HttpsError("failed-precondition", "Device check failed.");
-      }
-      if (doc.get("deviceVerified") === true) return {changed: false};
-      const values = {deviceVerified: true, verifiedBy: uid,
-        verifiedAt: FieldValue.serverTimestamp()};
-      if (old === "unverified") {
-        const dateField = kind === "course" ? "startAt" : "departureAt";
-        if (program.get("isVisible") !== true ||
-            program.get("isOpen") !== true ||
-            program.get(dateField)?.toMillis?.() <= Date.now()) {
-          throw new HttpsError("failed-precondition", "Registration closed.");
-        }
-        const automatic = program.get("registrationMode") === "automatic";
-        values.status = automatic ? "accepted" : "pending";
-        if (automatic) {
-          Object.assign(values, newDecision(), {notifyAutomatic: true});
-          values.decidedBy = "automatic";
-          values.decidedAt = FieldValue.serverTimestamp();
-        }
-        await changeSeats(tx, program, null, values.status);
-      }
-      tx.update(ref, values);
-      return {changed: true};
-    });
-    if (action === "withdraw" && result.changed) await deliverDecision(db, ref);
-    return result;
-  });
-}
-
-module.exports = {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage, inboxKeyHash,
+module.exports = {applyParticipantDecision, inboxPage, inboxKeyHash,
   syncPage, newDecision, deliverDecision,
   recoverDecisionUpdates, recoverDecisionCreates};

@@ -4,7 +4,7 @@
 
 [iPhone screenshots](app-store/iphone/) · [iPad screenshots](app-store/ipad-13/) · [App Store icon](app-store/icon-1024.png) · [TestFlight](#8-testflight-distribution) · [Production](#9-production-app-review-and-public-release)
 
-See [registration privacy and release checks](REGISTRATION-PRIVACY.md) for the staff verification flow, individual erasure, retention decisions, and release evidence.
+See [registration privacy and release checks](REGISTRATION-PRIVACY.md) for the secure registration lookup, individual erasure, retention decisions, and release evidence.
 
 ## 1. Confirm the release inputs
 
@@ -49,7 +49,7 @@ node scripts/verify-store-assets.cjs
 firebase emulators:exec --only auth,functions,firestore,storage --project demo-masjid-local "node scripts/test-firebase-local.cjs"
 ~~~
 
-For this coordinated release, follow the [staging checks and production deployment sequence](APP-IMPROVEMENTS-ROLLOUT.md#final-production-deployment-sequence). Run the last command with the isolated demo configuration and dummy mail secrets described there. Before making the app available, verify the deployed Firestore/Storage rules, services, IAM, billing, Gmail SMTP secrets, event triggers and scheduled jobs. Test real registration, status on the staff-verified originating installation, denied notifications, staff image upload, recovery and account erasure with designated test data. Check that hidden entries and private registrations are protected, including existing media download links. Staff self-deletion requires the two new Functions. After checking the target project, deploy the worker first, then the public callable. Confirm the worker completes, removes Auth and recovery records, and leaves other accounts intact. Monitor failed events and outstanding `security_account_deletions` documents.
+For this coordinated release, follow the [staging checks and production deployment sequence](APP-IMPROVEMENTS-ROLLOUT.md#final-production-deployment-sequence). Run the last command with the isolated demo configuration and dummy mail secrets described there. Before making the app available, verify the deployed Firestore/Storage rules, services, IAM, billing, Gmail SMTP secrets, event triggers and scheduled jobs. Test real registration, status on the originating installation, denied notifications, staff image upload, recovery and account erasure with designated test data. Check that hidden entries and private registrations are protected, including existing media download links. Staff self-deletion requires the two new Functions. After checking the target project, deploy the worker first, then the public callable. Confirm the worker completes, removes Auth and recovery records, and leaves other accounts intact. Monitor failed events and outstanding `security_account_deletions` documents.
 
 ~~~bash
 firebase deploy --only functions:finishAccountDeletion --project masjid-khalid-app --force
@@ -154,7 +154,7 @@ Choose the iOS version in App Store Connect → Distribution. Set primary langua
 
 **Reviewer instructions to paste in English**
 
-Public content opens immediately in Arabic. The bottom tabs, from right to left, are Home, News, Courses, Activities, Homework and Settings. In Courses or Activities open an available program, register a sample participant, then ask staff to verify the participant and device reference, then check My Registrations on the same installation. Notifications are optional. Find Privacy Policy and Terms under Settings. Staff sign in using the administrator link at the bottom of Settings. Signed-in staff can publish content, manage registrations and permanently delete their own account under Settings.
+Public content opens immediately in Arabic. The bottom tabs, from right to left, are Home, News, Courses, Activities, Homework and Settings. In Courses or Activities open an available program, register a sample participant, then check My Registrations on the same installation. Notifications are optional. Find Privacy Policy and Terms under Settings. Staff sign in using the administrator link at the bottom of Settings. Signed-in staff can publish content, manage registrations and permanently delete their own account under Settings.
 
 Place working review credentials in the store's private review field. Current admins can view all registration records and manage other admins. A new admin on a populated production database has the same access. Use an isolated review experience with representative data before giving reviewers credentials. Provide a reachable review contact and verify access throughout review, including after account deletion testing.
 

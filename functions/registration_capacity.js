@@ -43,8 +43,11 @@ function countsRef(db, kind, id) {
 
 async function rosterCounts(tx, roster) {
   const entries = await Promise.all(states.map(async (state) => {
-    const total = await tx.get(roster.where("status", "==", state).count());
-    return [state + "Count", total.data().count];
+    const rows = roster.where("status", "==", state);
+    const [all, removed] = await Promise.all([
+      tx.get(rows.count()), tx.get(rows.where("removed", "==", true).count()),
+    ]);
+    return [state + "Count", all.data().count - removed.data().count];
   }));
   return Object.fromEntries(entries);
 }
@@ -59,9 +62,12 @@ async function changeSeats(tx, program, from, to, options = {}) {
   const roster = db.collection(kind + "_registrations")
       .where(kind + "Id", "==", program.id);
   const stored = await tx.get(ref);
-  let counts = stored.exists && !recount ? stored.data() :
-    await rosterCounts(tx, roster);
-  if (states.includes(from) && !(counts[from + "Count"] > 0)) {
+  let counts = stored.data();
+  const valid = counts && states.every((state) => {
+    const n = counts[state + "Count"];
+    return Number.isSafeInteger(n) && n >= 0;
+  });
+  if (recount || !valid || (states.includes(from) && !counts[from + "Count"])) {
     counts = await rosterCounts(tx, roster);
   }
   if (!occupiesSeat(from) && occupiesSeat(to)) {
@@ -73,9 +79,9 @@ async function changeSeats(tx, program, from, to, options = {}) {
     }
     if (device) {
       const matches = await tx.get(roster.where("deviceKeyHash", "==", device)
-          .select("status", "deviceVerified"));
+          .select("status", "removed"));
       const held = matches.docs.filter((doc) =>
-        occupiesSeat(doc.get("status")) && doc.get("deviceVerified") !== true,
+        doc.get("removed") !== true && occupiesSeat(doc.get("status")),
       ).length;
       if (held >= installationAllowance[kind]) {
         if (publicSubmission) return false;
@@ -97,14 +103,27 @@ async function changeSeats(tx, program, from, to, options = {}) {
   return counts;
 }
 
+async function checkCapacityChange(tx, program, capacity) {
+  const old = program.get("capacity");
+  if (capacity == null || (old > 0 && capacity >= old)) return;
+  const kind = program.ref.parent.id === "courses" ? "course" : "activity";
+  const roster = program.ref.firestore.collection(kind + "_registrations")
+      .where(kind + "Id", "==", program.id);
+  const counts = await rosterCounts(tx, roster);
+  if (capacity < counts.pendingCount + counts.acceptedCount) {
+    throw new HttpsError("failed-precondition",
+        "Capacity below occupied seats.");
+  }
+}
+
 function initialRegistration(status) {
   const automatic = status === "accepted";
-  return {status, deviceVerified: false,
+  return {status,
     decidedBy: automatic ? "automatic" : null,
     decidedAt: automatic ? FieldValue.serverTimestamp() : null,
     notificationState: automatic ? "ready" : "not-sent",
     ...(automatic ? {notifyAutomatic: true} : {})};
 }
 
-module.exports = {registrationForName, countsRef, changeSeats,
-  initialRegistration, installationAllowance};
+module.exports = {rosterCounts, registrationForName, countsRef, changeSeats,
+  initialRegistration, installationAllowance, checkCapacityChange};

@@ -34,7 +34,7 @@ void main() {
       final call = (codec.decodeMessage(bytes) as List).single as Map;
       calls.add(call);
       return codec.encodeMessage([
-        {'registrations': [], 'needsLegacyVerification': false},
+        {'registrations': []},
       ]);
     });
     addTearDown(() => messenger.setMockMessageHandler(channel, null));
@@ -137,14 +137,13 @@ void main() {
             ('accepted', false, 'تم قبول الطلب'),
             ('withdrawn', false, 'تم الانسحاب'),
             ('withdrawn', true, 'تم حذفه'),
+            ('cancelled', false, 'تم إلغاء التسجيل'),
           ]) {
             response.complete([
               {
-                'needsLegacyVerification': false,
                 'registrations': [
                   {
                     'installationAccess': true,
-                    'deviceVerified': false,
                     'fullName': 'زيد',
                     (course ? 'courseTitle' : 'activityTitle'): 'اسم البرنامج',
                     'status': status,
@@ -169,14 +168,14 @@ void main() {
           expect(find.textContaining('تعذر الاتصال بالخادم'), findsOneWidget);
           await refresh();
           response.complete([
-            {'needsLegacyVerification': false, 'registrations': []},
+            {'registrations': []},
           ]);
           await tester.pumpAndSettle();
           expect(
             find.text('لا توجد تسجيلات متاحة للعرض من هذا الجهاز.'),
             findsOneWidget,
           );
-          expect(requests, hasLength(8));
+          expect(requests, hasLength(9));
           for (final request in requests) {
             expect(
               request['functionName'],

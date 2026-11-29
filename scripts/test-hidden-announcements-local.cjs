@@ -13,10 +13,18 @@ const bucketName = project + '.appspot.com';
 process.env.FIREBASE_CONFIG = JSON.stringify({projectId: project, storageBucket: bucketName});
 const fx = Module.createRequire(path.resolve(__dirname, '../functions/package.json'));
 const messages = [];
+let transientToken;
 const original = Module._load;
 Module._load = function(name, ...args) {
   if (name === 'firebase-admin/messaging') return {getMessaging: () => ({
-    send: async message => { messages.push(message); return 'local-fcm'; },
+    send: async message => {
+      if (message.token === transientToken) {
+        transientToken = undefined;
+        throw Object.assign(new Error('temporary'), {code:'messaging/server-unavailable'});
+      }
+      messages.push(message);
+      return 'local-fcm';
+    },
   })};
   return original.call(this, name, ...args);
 };
@@ -91,13 +99,11 @@ async function run() {
     const start = messages.length;
     await handlers.notifyHiddenAnnouncement.run(event);
     await handlers.notifyHiddenAnnouncement.run(event);
-    assert.equal(messages.length, start + Number(notify));
-    if (notify) {
-      assert.deepEqual(messages[start].notification, {
-        title:'تذكير:',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
-      });
-      assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
-    }
+    assert.equal(messages.length, start + 1);
+    assert.deepEqual(messages[start].notification, {
+      title:'إعلان جديد من المسجد:',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
+    });
+    assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
     await move(false);
     const after = await visible.get();
     assert.equal(after.get('description'), 'edited in private');
@@ -106,11 +112,68 @@ async function run() {
     await handlers.notifyNewAnnouncement.run({id:'show-' + id,params:{itemId:id},data:{before,after}});
     await move(true);
     await handlers.notifyHiddenAnnouncement.run({id:'hide-' + id,params:{itemId:id},data:await hidden.get()});
-    assert.equal(messages.length, start + Number(notify));
+    assert.equal(messages.length, start + 1);
     assert.equal((await fetch(docs + visible.path)).status, 404);
     assert.notEqual((await fetch(media)).status, 200);
     console.log('PASS private create, edit, cover access, notice, replay, reveal and hide', {notify, reviewed});
   }
+  // Move a freshly created public item before Firebase delivers either event.
+  const late = db.collection('announcements').doc();
+  const absent = await late.get();
+  await late.set({...published.data(), publishedAt:FieldValue.serverTimestamp()});
+  const atCreation = await late.get();
+  await handlers.setAnnouncementHidden.run({auth:staff,data:{id:late.id,hidden:true}});
+  const hiddenCopy = await db.doc('hidden_announcements/'+late.id).get();
+  const start = messages.length;
+  const delayed = {id:'original',params:{itemId:late.id},data:{before:absent,after:atCreation}};
+  await Promise.all([handlers.notifyNewAnnouncement.run(delayed),
+    handlers.notifyHiddenAnnouncement.run({id:'move',params:{itemId:late.id},data:hiddenCopy})]);
+  await handlers.notifyNewAnnouncement.run(delayed);
+  assert.equal(messages.length, start+1);
+  assert.deepEqual(messages[start].notification,
+    {title:'إعلان جديد من المسجد:',body:atCreation.get('title')});
+  assert.equal((await fetch(docs+hiddenCopy.ref.path)).status,403);
+
+  const installs=db.collection('security_public_installations');
+  const device=(await installs.doc('test').get()).data();
+  await installs.doc('second').set({...device,token:'second-device'});
+  await installs.doc('publisher').set({...device,ownerUid:user.uid,token:'publisher'});
+  const request={requestId:'a'.repeat(32),description:'  لقاء  مساء اليوم\nفي المسجد  '};
+  const send=(actor,data=request)=>handlers.sendPublicReminder.run({auth:actor,data});
+  const collections=async()=>(await db.listCollections()).map(c=>c.id).sort();
+  const content=async()=>Promise.all(['announcements','hidden_announcements'].map(async name=>
+    (await db.collection(name).get()).docs.map(d=>[d.id,d.data()])));
+  const beforeContent=await content(), beforeCollections=await collections();
+  const beforeSend=messages.length;
+  await assert.rejects(send(null),{code:'unauthenticated'});
+  await assert.rejects(send({uid:user.uid,token:{}}),{code:'permission-denied'});
+  await db.doc('users/'+user.uid).update({role:'user'});
+  await assert.rejects(send(staff),{code:'permission-denied'});
+  await db.doc('users/'+user.uid).update({role:'admin'});
+  for(const description of [' \n ','ع'.repeat(1800),'اتصل على ٠٥٠١٢٣٤٥٦٧']) {
+    await assert.rejects(send(staff,{...request,description}),{code:'invalid-argument'});
+  }
+  assert.equal(messages.length,beforeSend);
+  transientToken='second-device';
+  assert.deepEqual(await send(staff),{sent:2,unsuccessful:0});
+  assert.deepEqual(await send(staff),{sent:2,unsuccessful:0});
+  await assert.rejects(send(staff,{...request,description:'نص مختلف'}),{code:'failed-precondition'});
+  const reminders=messages.slice(beforeSend);
+  assert.deepEqual(reminders.map(m=>m.token).sort(),['emulator-only','second-device']);
+  for(const m of reminders) {
+    assert.deepEqual(m.notification,{title:'تذكير:',body:request.description});
+    assert.deepEqual(m.data,{type:'public_reminder'});
+  }
+  assert.deepEqual(await collections(),beforeCollections);
+  assert.deepEqual(await content(),beforeContent);
+  const ledger=(await db.collection('security_public_notification_deliveries').get()).docs
+    .filter(d=>d.id.startsWith('reminder_'));
+  assert.equal(ledger.length,1);
+  assert.deepEqual(Object.keys(ledger[0].data()).sort(),['cursor','cutoff','fingerprint','state']);
+  for(const recipient of (await ledger[0].ref.collection('recipients').get()).docs) {
+    assert.deepEqual(Object.keys(recipient.data()).sort(),['attempts','started','state']);
+  }
+  console.log('PASS reminder authorization, validation, exact payload, exclusion, retry and replay; content lists unchanged and receipts contain no text');
 }
 run().catch(err => { console.error(err); process.exitCode = 1; })
   .finally(() => fx('firebase-admin/app').deleteApp(fx('firebase-admin/app').getApp()));

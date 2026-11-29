@@ -1087,4 +1087,4 @@ Object.assign(exports, require("./homework").makeHomeworkFunctions({
 // Server-side publication notifications. Only a newly PUBLIC item triggers a
 // broadcast. Edits and hidden drafts do not notify devices.
 Object.assign(exports, require("./public_notifications")
-    .makePublicNotificationFunctions({db}));
+    .makePublicNotificationFunctions({db, requireAdmin}));

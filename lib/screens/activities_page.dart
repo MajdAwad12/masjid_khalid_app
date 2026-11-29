@@ -1,6 +1,5 @@
 import '../services/backend_release.dart';
 import '../services/registration_privacy.dart';
-import '../widgets/registration_privacy_actions.dart';
 
 import 'dart:async';
 
@@ -628,7 +627,6 @@ class _MyActivityRegistrationsDialogState
             ),
           ],
         ),
-        RegistrationReference(_entries),
       ],
     ),
     content: SizedBox(
@@ -683,6 +681,8 @@ class _MyActivityRegistrationsDialogState
                         color: color,
                         text: e['removed'] == true
                             ? 'تم حذفه'
+                            : status == 'cancelled' || status == 'canceled'
+                            ? 'تم إلغاء التسجيل'
                             : status == 'withdrawn'
                             ? 'تم الانسحاب'
                             : status == 'accepted'

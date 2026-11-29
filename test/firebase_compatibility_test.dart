@@ -258,7 +258,6 @@ void main() {
         ('accepted', false, true, 'تم قبول الطلب'),
         ('rejected', false, false, 'تم رفض الطلب'),
         ('withdrawn', false, false, 'منسحب'),
-        ('unverified', false, false, 'بانتظار التحقق'),
         ('pending', true, false, 'تم حذفه'),
         ('withdrawn', true, false, 'تم حذفه'),
         (null, false, false, 'حالة غير معروفة'),

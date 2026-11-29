@@ -90,7 +90,7 @@ function loadModule(filename, fakeStorage) {
     }
     if (id === "./registration_privacy") {
       // Individual records are exercised by the emulator suite.
-      return {recoverDecisionCreates: () => () => {}, recoverDecisionUpdates: () => () => {}, staffRegistrationAction: () => () => { throw new Error("Unexpected registration action"); }};
+      return {recoverDecisionCreates: () => () => {}, recoverDecisionUpdates: () => () => {}};
     }
     if (id === "./deletion_cleanup") {
       return require(path.join(__dirname, "..", "functions", "deletion_cleanup.js"));

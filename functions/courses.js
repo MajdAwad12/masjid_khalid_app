@@ -11,13 +11,12 @@ const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
 const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
-const {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage, inboxKeyHash, syncPage,
+const {applyParticipantDecision, inboxPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
-  installationAllowance} =
+  installationAllowance, checkCapacityChange} =
     require("./registration_capacity");
 const logger = require("firebase-functions/logger");
 
@@ -187,9 +186,6 @@ function makeCourseFunctions({db, requireAdmin}) {
         "course_registrations"),
     recoverCourseDecisionDelivery: recoverDecisionUpdates(db,
         "course_registrations"),
-    manageCourseRegistration: staffRegistrationAction({db, requireAdmin,
-      kind: "course", parentId: requireCourseId, regId: requireRegistrationId,
-    }),
     initializeCourseVisibility: onCall({region: "us-central1",
       maxInstances: 2, timeoutSeconds: 120}, async (request) => {
       await requireAdmin(request);
@@ -245,9 +241,8 @@ function makeCourseFunctions({db, requireAdmin}) {
             if (courseId && !snap.exists) {
               throw new HttpsError("not-found", "Course not found.");
             }
-            // Existing registrations are preserved even when an admin lowers
-            // capacity. The course is then full, never auto-removes people.
             if (snap.exists) {
+              await checkCapacityChange(tx, snap, validated.capacity);
               tx.update(ref, {...validated, updatedBy: adminUid,
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
@@ -331,7 +326,7 @@ function makeCourseFunctions({db, requireAdmin}) {
             tx.create(registrationRef, {
               courseId, courseTitle: course.get("title") || "",
               fullName, phone, deviceKeyHash, fcmToken,
-              ...(inboxHash ? {inboxKeyHash: inboxHash} : {}),
+              inboxKeyHash: inboxHash,
               ...initialRegistration(status), removed: false,
               createdAt: FieldValue.serverTimestamp(),
             });
@@ -375,8 +370,7 @@ function makeCourseFunctions({db, requireAdmin}) {
       return {registrationId, notified: false};
     }),
 
-    // The 256-bit per-installation key authorizes updating ONLY notification
-    // destinations and reading staff-verified status summaries.
+    // The installation key authorizes updating the notification destination.
     syncCourseDeviceToken: onCall({region: "us-central1", maxInstances: 10,
       timeoutSeconds: 300},
     async (request) => {
@@ -389,13 +383,12 @@ function makeCourseFunctions({db, requireAdmin}) {
           fcmToken);
     }),
 
-    // The unguessable per-installation key grants the registering device
-    // read access to the NAMES it submitted and their latest statuses.
+    // Only the installation with both keys can read its names and statuses.
     // Phone numbers and FCM credentials are NEVER returned publicly.
     myCourseRegistrations: onCall({region: "us-central1", maxInstances: 10},
         async (request) => {
           const deviceKeyHash = validDeviceKey(request.data?.deviceKey);
-          const snapshots = await verifiedPage(db, "course_registrations",
+          const snapshots = await inboxPage(db, "course_registrations",
               deviceKeyHash, request.data?.cursor, request.data?.inboxKey);
           const courseIds = [...new Set(snapshots.docs
               .map((item) => item.get("courseId"))
@@ -408,17 +401,12 @@ function makeCourseFunctions({db, requireAdmin}) {
               currentTitles.set(courseId, course.get("title") || "");
             }
           }));
-          const legacy = !request.data?.inboxKey ||
-            snapshots.needsLegacyVerification;
-          const reference = legacy ?
-            verificationReference(deviceKeyHash) : null;
           return {
-            reference,
-            needsLegacyVerification: snapshots.needsLegacyVerification,
+            // Earlier secure clients need this flag to display these rows.
+            needsLegacyVerification: false,
             nextCursor: snapshots.nextCursor,
             registrations: snapshots.docs.map((item) => ({
-              deviceVerified: item.get("deviceVerified") === true,
-              installationAccess: Boolean(item.get("inboxKeyHash")),
+              installationAccess: true,
               courseId: item.get("courseId"),
               courseTitle: currentTitles.get(item.get("courseId")) ||
               item.get("courseTitle") || "",
