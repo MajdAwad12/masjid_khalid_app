@@ -676,6 +676,10 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
 
   Future<void> _save() async {
     if (_isSaving || !_formKey.currentState!.validate()) return;
+    // Saving a new news item approves this exact wording for its notification.
+    final approvedNewsTitle = widget.document == null && !recordedLesson
+        ? _titleController.text.trim()
+        : null;
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
       _showError('يرجى تسجيل الدخول أولًا');
@@ -731,7 +735,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
           'kind': 'recordedLesson',
           'recordingUrl': recordingUrl.trim(),
         },
-        'title': _titleController.text.trim(),
+        'title': approvedNewsTitle ?? _titleController.text.trim(),
         'description': _descriptionController.text.trim(),
         'isImportant': _isImportant,
         'imageUrl': nextImageUrl,
@@ -742,14 +746,19 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
         if (_visible) {
           await _publicRef.set({
             ...fields,
-            'pushTitleReviewed': false,
+            'pushTitleReviewed': approvedNewsTitle != null,
             'publishedAt': FieldValue.serverTimestamp(),
             'createdBy': user.uid,
           });
         } else {
           await FirebaseFunctions.instanceFor(region: 'us-central1')
               .httpsCallable('createHiddenAnnouncement')
-              .call({...fields, 'id': id, 'sendNotification': true});
+              .call({
+                ...fields,
+                'id': id,
+                'sendNotification': true,
+                'reviewedPushTitle': ?approvedNewsTitle,
+              });
         }
       } else {
         final reference = _storedHidden ? _hiddenRef : _publicRef;

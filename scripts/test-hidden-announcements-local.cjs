@@ -41,8 +41,8 @@ async function run() {
   const publicNews = db.collection('announcements').doc();
   const beforeCreate = await publicNews.get();
   await publicNews.set({
-    title: 'مجلس التجويد', description: 'private description', isImportant: false,
-    imageUrl: '', imagePath: '', pushTitleReviewed: false,
+    title: 'محاضرة  يوم الجمعة', description: 'private description', isImportant: false,
+    imageUrl: '', imagePath: '', pushTitleReviewed: true,
     createdBy: user.uid, publishedAt: FieldValue.serverTimestamp(),
   });
   const published = await publicNews.get();
@@ -56,10 +56,10 @@ async function run() {
   assert.equal((await fetch(docs + publicNews.path)).status, 200);
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].notification, {
-    title: '📢 إعلان جديد من المسجد', body: 'افتح التطبيق للاطلاع على التفاصيل.',
+    title: 'إعلان جديد من المسجد:', body: published.get('title'),
   });
   assert.deepEqual(messages[0].data, {type: 'new_public_item', section: '1', kind: 'announcements'});
-  console.log('PASS visible creation sends one generic notice across replay and edit');
+  console.log('PASS visible creation sends the exact saved title once across replay and edit');
 
   for (const [notify, reviewed] of [[true, false], [true, true], [false, false]]) {
     const hidden = db.collection('hidden_announcements').doc();
@@ -67,8 +67,9 @@ async function run() {
     const visible = db.doc('announcements/' + id);
     const cover = 'announcements/' + id + '/images/test.png';
     await bucket.file(cover).save(Buffer.from('fixture'), {metadata: {contentType: 'image/png'}});
-    const data = {id, title:'مجلس التجويد', description:'private description', imagePath:cover,
-      ...(reviewed ? {reviewedPushTitle:'مجلس التجويد'} : {}), sendNotification:notify, isImportant:false};
+    const title = 'مجلس  التجويد';
+    const data = {id, title, description:'private description', imagePath:cover,
+      ...(reviewed ? {reviewedPushTitle:title} : {}), sendNotification:notify, isImportant:false};
     const create = (actor, values = data) => handlers.createHiddenAnnouncement.run({auth:actor, data:values});
     const move = hide => handlers.setAnnouncementHidden.run({auth:staff, data:{id,hidden:hide}});
     await assert.rejects(create(undefined), {code:'unauthenticated'});
@@ -93,7 +94,7 @@ async function run() {
     assert.equal(messages.length, start + Number(notify));
     if (notify) {
       assert.deepEqual(messages[start].notification, {
-        title:'تنويه من المسجد',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
+        title:'تذكير:',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
       });
       assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
     }

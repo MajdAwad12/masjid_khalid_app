@@ -14,7 +14,7 @@ const DELIVERY_COLLECTION = "security_public_notification_deliveries";
 const kinds = {
   announcements: {
     functionName: "notifyNewAnnouncement",
-    title: "📢 إعلان جديد من المسجد",
+    title: "إعلان جديد من المسجد:",
     section: "1",
   },
   courses: {
@@ -46,7 +46,8 @@ const tokenOwners = "security_public_token_owners";
 const digest = (text) => crypto.createHash("sha256").update(text).digest("hex");
 const freshnessMs = 90 * 86400000;
 
-function publicNotificationBody(title, reviewedTitle, hiddenNotice) {
+function publicNotificationBody(title, reviewedTitle, hiddenNotice,
+    exactTitle) {
   // Check the entire title before formatting. Legacy announcements can exceed
   // the editors' 120-character limit. Do not fall back to their description.
   const comparable = title.normalize("NFKC").replace(/\p{Cf}/gu, "");
@@ -56,24 +57,25 @@ function publicNotificationBody(title, reviewedTitle, hiddenNotice) {
     return hiddenNotice ? "تنويه من إدارة المسجد." :
       "افتح التطبيق للاطلاع على التفاصيل.";
   }
-  return title.replace(/\s+/gu, " ");
+  return exactTitle ? title : title.replace(/\s+/gu, " ");
 }
 
 function messageFor(kind, data, token, reviewedTitle, hiddenNotice = false) {
   const config = kinds[kind];
   const recording = kind === "announcements" && data.kind === "recordedLesson";
+  const news = kind === "announcements" && !recording;
   let title = config.title;
   if (recording) title = "درس مسجّل جديد";
   if (hiddenNotice) {
-    title = recording ? "تنويه عن درس مسجّل" : "تنويه من المسجد";
+    title = recording ? "تنويه عن درس مسجّل" : "تذكير:";
   }
   if (kind === "activities" && data.kind === "trip") title = "رحلة جديدة";
   return {
     token,
     notification: {
       title,
-      body: publicNotificationBody(data.title.trim(), reviewedTitle,
-          hiddenNotice),
+      body: publicNotificationBody(news ? data.title : data.title.trim(),
+          reviewedTitle, hiddenNotice, news),
     },
     data: {type: "new_public_item", section: config.section,
       kind: recording ? "recordedLesson" : kind},
@@ -239,8 +241,9 @@ async function handleWrite(db, kind, event, hiddenPublishedAt = null) {
   const itemId = event.params.itemId;
   const ledger = db.collection(DELIVERY_COLLECTION).doc(kind + "_" + itemId);
   const cutoff = after.updateTime.toMillis();
+  const news = kind === "announcements" && next.kind !== "recordedLesson";
   const reviewedTitle = next.pushTitleReviewed === true ?
-    next.title.trim() : null;
+    (news ? next.title : next.title.trim()) : null;
   // A different publication or a completed legacy topic ledger never replays.
   const active = await db.runTransaction(async (tx) => {
     const old = await tx.get(ledger);

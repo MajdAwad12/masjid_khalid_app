@@ -289,6 +289,7 @@ async function testPublic(){
     const publishedAt=new Timestamp(Date.now());
     const record={...published,publishedAt,pushTitleReviewed:mode!=='unreviewed',
       description:'private description',recordingUrl:'private link'};
+    if(mode==='reviewed') record.title='تذكير بموعد  لقاء الجمعة';
     if(mode==='contact') record.title='اتصل على ٠٥٠١٢٣٤٥٦٧';
     const e=event('hidden_announcements',record);
     const id=e.params.itemId;
@@ -300,13 +301,17 @@ async function testPublic(){
     if(mode==='restored') db.table('announcements').set(id,{...record,restoredFromHidden:true});
     const start=delivered.length;
     const createdEvent={...e,data:e.data.after};
+    if(mode==='reviewed') {
+      failNext='messaging/server-unavailable';
+      await assert.rejects(fns.notifyHiddenAnnouncement.handle(createdEvent), /Temporary publication delivery failure/);
+    }
     await fns.notifyHiddenAnnouncement.handle(createdEvent);
     await fns.notifyHiddenAnnouncement.handle(createdEvent);
     await fns.notifyNewAnnouncement.handle(event('announcements',{...record,restoredFromHidden:true},null,id));
     const sends=delivered.slice(start);
-    assert.equal(sends.length,['silent','deleted'].includes(mode)?0:3,mode);
+    assert.deepEqual(sends.map(m=>m.token).sort(), ['silent','deleted'].includes(mode)?[]:[tokens[2],tokens[3],tokens[4]].sort(),mode);
     for (const message of sends) {
-      assert.deepEqual(message.notification,{title:'تنويه من المسجد',
+      assert.deepEqual(message.notification,{title:'تذكير:',
         body:['reviewed','restored'].includes(mode)?record.title:'تنويه من إدارة المسجد.'});
       assert.deepEqual(message.data,{type:'new_public_item',section:'1',kind:'announcements'});
     }
@@ -321,7 +326,7 @@ async function testPublic(){
     assert.ok(!db.table('security_public_notification_deliveries').has(kind+'_'+delayed.params.itemId));
   }
   for(const [name,kind,subtype,heading,section] of [
-    ['notifyNewAnnouncement','announcements',null,'📢 إعلان جديد من المسجد','1'],
+    ['notifyNewAnnouncement','announcements',null,'إعلان جديد من المسجد:','1'],
     ['notifyNewAnnouncement','announcements','recordedLesson','درس مسجّل جديد','1'],
     ['notifyNewCourse','courses',null,'📚 دورة جديدة في المسجد','2'],
     ['notifyNewActivity','activities','activity','نشاط جديد في المسجد','3'],
@@ -330,13 +335,19 @@ async function testPublic(){
   ]){
     const record={...published,kind:subtype,pushTitleReviewed:true,fullName:'اسم مشارك خاص',phone:'0501234567',
       recordingUrl:'https://example.invalid/private',description:'وصف خاص'};
+    const news=kind==='announcements' && !subtype;
+    if(news) record.title='محاضرة  يوم الجمعة';
     const fn=fns[name], e=event(kind,record);
     const start=delivered.length;
+    if(news) {
+      failNext='messaging/server-unavailable';
+      await assert.rejects(fn.handle(e), /Temporary publication delivery failure/);
+    }
     await fn.handle(e); await fn.handle(e);
     const sends=delivered.slice(start);
     assert.deepEqual(sends.map(m=>m.token).sort(),[tokens[2],tokens[3],tokens[4]].sort());
     for (const m of sends) {
-      assert.deepEqual(m.notification,{title:heading,body:published.title});
+      assert.deepEqual(m.notification,{title:heading,body:record.title});
       assert.deepEqual(m.data,{type:'new_public_item',section,
         kind:subtype==='recordedLesson'?'recordedLesson':kind});
       assert.deepEqual(m.apns,{payload:{aps:{sound:'default'}}});
