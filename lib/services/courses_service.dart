@@ -15,6 +15,7 @@ class CoursesService {
   static Future<String> saveCourse({
     Course? existing,
     required String title,
+    String? reviewedPushTitle,
     required String description,
     required String teacher,
     required String location,
@@ -28,6 +29,7 @@ class CoursesService {
     final response = await _functions.httpsCallable('saveCourse').call({
       if (existing != null) 'courseId': existing.id,
       'title': title.trim(),
+      'reviewedPushTitle': reviewedPushTitle,
       'description': description.trim(),
       'teacher': teacher.trim(),
       'location': location.trim(),

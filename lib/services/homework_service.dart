@@ -15,6 +15,7 @@ class HomeworkService {
   static Future<void> save({
     required String id,
     required String title,
+    String? reviewedPushTitle,
     required String body,
     required String groupName,
     required DateTime? dueAt,
@@ -25,6 +26,7 @@ class HomeworkService {
     await _functions.httpsCallable('saveHomework').call({
       'homeworkId': id,
       'title': title.trim(),
+      'reviewedPushTitle': reviewedPushTitle,
       'body': body.trim(),
       'groupName': groupName.trim(),
       'dueAtMs': dueAt?.millisecondsSinceEpoch,

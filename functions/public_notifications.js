@@ -23,7 +23,7 @@ const kinds = {
   },
   activities: {
     functionName: "notifyNewActivity",
-    title: "🚌 نشاط أو رحلة جديدة",
+    title: "نشاط جديد في المسجد",
     section: "3",
   },
   homework: {
@@ -45,16 +45,31 @@ const tokenOwners = "security_public_token_owners";
 const digest = (text) => crypto.createHash("sha256").update(text).digest("hex");
 const freshnessMs = 90 * 86400000;
 
-function messageFor(kind, data, itemId, token) {
+function publicNotificationBody(title, reviewedTitle) {
+  // Check the entire title before formatting. Legacy announcements can exceed
+  // the editors' 120-character limit. Do not fall back to their description.
+  const comparable = title.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  const contact = /@|https?:\/\/|www\.|\p{Nd}(?:[\s()+./\p{Pd}]*\p{Nd}){6}/iu;
+  if (reviewedTitle !== title || title.length > 240 ||
+      contact.test(comparable)) {
+    return "افتح التطبيق للاطلاع على التفاصيل.";
+  }
+  return title.replace(/\s+/gu, " ");
+}
+
+function messageFor(kind, data, token, reviewedTitle) {
   const config = kinds[kind];
   const recording = kind === "announcements" && data.kind === "recordedLesson";
+  let title = config.title;
+  if (recording) title = "درس مسجّل جديد";
+  if (kind === "activities" && data.kind === "trip") title = "رحلة جديدة";
   return {
     token,
     notification: {
-      title: recording ? "درس مسجّل جديد" : config.title,
-      body: "افتح التطبيق للاطلاع على الجديد.",
+      title,
+      body: publicNotificationBody(data.title.trim(), reviewedTitle),
     },
-    data: {type: "new_public_item", section: config.section, itemId,
+    data: {type: "new_public_item", section: config.section,
       kind: recording ? "recordedLesson" : kind},
     android: {priority: "high"}, apns: {payload: {aps: {sound: "default"}}},
   };
@@ -130,7 +145,7 @@ const transientCodes = new Set(["messaging/server-unavailable",
   "messaging/internal-error", "messaging/quota-exceeded"]);
 
 async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
-    publication) {
+    reviewedTitle) {
   const receipt = ledger.collection("recipients")
       .doc(digest(ledger.id + ":" + device.id));
   const content = db.collection(kind).doc(itemId);
@@ -162,13 +177,16 @@ async function deliver(db, ledger, device, kind, itemId, publisher, cutoff,
         item.get("restoredFromHidden") === true) return null;
     const attempts = (prior.get("attempts") || 0) + 1;
     tx.set(receipt, {state: "dispatching", attempts, started: Date.now()});
-    return {token: current.get("token"), attempts};
+    const token = current.get("token");
+    const currentReview = item.get("pushTitleReviewed") === true ?
+      reviewedTitle : null;
+    return {token, attempts,
+      message: messageFor(kind, item.data(), token, currentReview)};
   });
   if (!claim) return;
   let errorCode;
   try {
-    await getMessaging().send(
-        messageFor(kind, publication, itemId, claim.token));
+    await getMessaging().send(claim.message);
   } catch (error) {
     errorCode = error.code || "unknown";
   }
@@ -206,6 +224,8 @@ async function handleWrite(db, kind, event) {
   const itemId = event.params.itemId;
   const ledger = db.collection(DELIVERY_COLLECTION).doc(kind + "_" + itemId);
   const cutoff = event.data.after.updateTime.toMillis();
+  const reviewedTitle = next.pushTitleReviewed === true ?
+    next.title.trim() : null;
   // A different publication or a completed legacy topic ledger never replays.
   const active = await db.runTransaction(async (tx) => {
     const old = await tx.get(ledger);
@@ -232,7 +252,7 @@ async function handleWrite(db, kind, event) {
     for (let offset = 0; offset < page.docs.length; offset += 8) {
       const results = await Promise.allSettled(page.docs.slice(offset,
           offset + 8).map((device) => deliver(db, ledger, device, kind, itemId,
-          publisher, cutoff, next)));
+          publisher, cutoff, reviewedTitle)));
       const failure = results.find((r) => r.status === "rejected");
       if (failure) throw failure.reason;
     }

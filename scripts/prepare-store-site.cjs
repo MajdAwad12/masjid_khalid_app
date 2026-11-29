@@ -19,10 +19,14 @@ if (policy.protocol !== 'https:' || policy.pathname !== '/privacy' || policy.sea
 const escape = text => text.replace(/[&<>"']/g, ch => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[ch]);
-const legal = key => fs.readFileSync(path.join(project, 'assets/legal', key + '-ar.txt'), 'utf8');
+const terms = fs.readFileSync(path.join(project, 'assets/legal/terms-ar.txt'), 'utf8');
+// Publish the same offline notice delivered by the Flutter patch.
+const privacySource = fs.readFileSync(path.join(project, 'lib/privacy_notice_ar.dart'), 'utf8');
+const privacy = /^const String privacyNoticeAr = r'''\r?\n([\s\S]+?)\r?\n''';\s*$/m.exec(privacySource);
+if (!privacy) throw new Error('Expected a single raw privacyNoticeAr literal.');
 const pages = {
-  privacy: ['سياسة الخصوصية', legal('privacy')],
-  terms: ['شروط الاستخدام', legal('terms')],
+  privacy: ['سياسة الخصوصية', privacy[1]],
+  terms: ['شروط الاستخدام', terms],
   support: ['الدعم والمساعدة', 'للاستفسار عن التطبيق أو الإبلاغ عن خطأ أو محتوى، تواصل مع إدارة المسجد.'],
   delete: ['طلب حذف الحساب أو بيانات التسجيل', 'للمسؤول: افتح الإعدادات واختر «حذف حسابي نهائياً»، ثم أكّد بكلمة المرور. تُزال صلاحية الإدارة ويُحذف حساب الدخول وبيانات الاسترداد. تبقى منشورات المسجد وسجلاته التشغيلية وفق سياسة الخصوصية.\n\nللزائر أو لمن فقد الوصول إلى الحساب: أرسل طلب الحذف إلى البريد أدناه مع اسم البرنامج ووسيلة للرد، أو اسم المستخدم إذا كان الطلب لحساب مسؤول. تتحقق الإدارة من هويتك وصلاحيتك للتصرف عن المشارك قبل محو سجله الفردي. اذكر بوضوح إن كنت تريد الانسحاب فقط أو محو بيانات التسجيل. الانسحاب أو الرفض لا يمحو السجل. لا ترسل كلمة مرور أو رمز تحقق.'],
 };

@@ -43,8 +43,9 @@ function makeHomeworkFunctions({db, requireAdmin}) {
               .test(imagePath)) {
             throw new HttpsError("invalid-argument", "Invalid image path.");
           }
+          const title = stringField(d.title, "title", 120, true);
           const data = {
-            title: stringField(d.title, "title", 120, true),
+            title, pushTitleReviewed: d.reviewedPushTitle === title,
             body: stringField(d.body, "body", 20000),
             groupName: stringField(d.groupName, "groupName", 120),
             dueAt: raw == null ? null : Timestamp.fromMillis(raw),

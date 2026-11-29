@@ -2,6 +2,8 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../privacy_notice_ar.dart';
+
 class LegalPage extends StatefulWidget {
   const LegalPage({
     super.key,
@@ -19,11 +21,9 @@ class LegalPage extends StatefulWidget {
 }
 
 class _LegalPageState extends State<LegalPage> {
-  late final copy = rootBundle.loadString(
-    widget.privacy
-        ? 'assets/legal/privacy-ar.txt'
-        : 'assets/legal/terms-ar.txt',
-  );
+  late final copy = widget.privacy
+      ? Future.value(privacyNoticeAr.trim())
+      : rootBundle.loadString('assets/legal/terms-ar.txt');
 
   @override
   Widget build(BuildContext context) {

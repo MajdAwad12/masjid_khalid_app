@@ -127,9 +127,52 @@ An updated client shows its build-time contact while access is denied. After the
 | Existing registration and count collections | A transaction locks the registration and inventory documents. New clients submit `expectedStatus`, so competing decisions cannot both succeed from the same observed status. Existing clients retain the prior decision-correction API for eligible historical records. Staff removal is terminal. Reconciliation and erasure continue using private counts. |
 | `security_public_installations`, `security_public_token_owners` | The callable binds each token to one installation secret, accepts the UID only from authenticated context, and rechecks the active profile for administrator associations. A guest can subscribe without an account. Refresh, sign-in/out and app resume synchronize ownership. Opt-out removes the public mapping. Public subscriptions use a separate secret from private participant registrations. Administrator account erasure removes owned public subscriptions. |
 | `security_public_enrollment_limits` | New enrollments are limited per hashed connection address. The hourly counter is reused for that address. No raw IP, contact information or token goes into the limit document. |
-| `security_public_notification_deliveries/{publication}/recipients/{receipt}` | The existing publication ledger gains a delivery cursor and per-installation receipts. Events page through enrolled installations, recheck visibility and ownership, skip the publishing UID across devices, and drop invalid or stale tokens. No names, contact details, content titles or registration IDs appear in the notification text. Known temporary FCM rejections have bounded retries. An ambiguous handoff is suppressed on replay. FCM acceptance cannot establish delivery to a physical device. |
+| `security_public_notification_deliveries/{publication}/recipients/{receipt}` | Events page through enrolled installations, recheck visibility and ownership, skip the publisher's devices, and drop invalid or stale tokens. Public alerts show the category and the exact title a publisher reviewed for lock-screen display. Unreviewed, changed, or contact-like titles receive a category alert with an invitation to open the app. Private decision alerts include the outcome and broad program category only. Known temporary FCM rejections have bounded retries. An ambiguous handoff is suppressed on replay. FCM acceptance cannot establish delivery to a physical device. |
 
 The updated app enrolls each opted-in installation directly. Private registration notifications continue on the existing verified delivery path. Course visibility initialization is an existing data-dependent operation covered by the preflight above.
+
+### Notification content rollout
+
+For the notification copy change, update these Functions together on `masjid-khalid-app`. The decision callables, token sync and recovery triggers share a sender, and each deployed function carries its own copy.
+
+| Path | Firebase Functions |
+| --- | --- |
+| Public publication and publisher title review | `notifyNewAnnouncement`, `notifyNewCourse`, `notifyNewActivity`, `notifyNewHomework`, `saveCourse`, `saveActivity`, `saveHomework` |
+| Course decisions and recovery | `decideCourseRegistration`, `notifyAutomaticCourseDecision`, `recoverCourseDecisionDelivery`, `syncCourseDeviceToken`, `manageCourseRegistration` |
+| Activity and trip decisions and recovery | `decideActivityRegistration`, `notifyAutomaticActivityDecision`, `recoverActivityDecisionDelivery`, `syncActivityDeviceToken`, `manageActivityRegistration` |
+
+#### Firebase production
+
+Run from a clean checkout of the reviewed commit with the approved `store-config.json` in the project root and the locked Functions dependencies installed (`npm ci --prefix functions`). The Hosting predeploy hook generates the four legal pages for `masjid-khalid-legal`. The revised notice comes from the same Dart text displayed offline in Settings.
+
+```sh
+firebase deploy --project masjid-khalid-app --only "hosting:legal"
+firebase deploy --project masjid-khalid-app --only "functions:notifyNewAnnouncement,functions:notifyNewCourse,functions:notifyNewActivity,functions:notifyNewHomework,functions:saveCourse,functions:saveActivity,functions:saveHomework,functions:decideCourseRegistration,functions:notifyAutomaticCourseDecision,functions:recoverCourseDecisionDelivery,functions:syncCourseDeviceToken,functions:manageCourseRegistration,functions:decideActivityRegistration,functions:notifyAutomaticActivityDecision,functions:recoverActivityDecisionDelivery,functions:syncActivityDeviceToken,functions:manageActivityRegistration"
+```
+
+Check the notice at [the public privacy page](https://masjid-khalid-legal.web.app/privacy). Existing apps receive the server copy. Publishing a reviewed public title requires the updated editor. Android uses the patched handler to show the decision body in the foreground.
+
+#### Stage both 1.0.0+4 patches
+
+1. **iOS** — In Codemagic, select the reviewed `main` commit and manually run `ios-shorebird-notification-patch`. This uses the existing Apple signing integration, original store defines, Xcode 26.6 and Shorebird 1.6.149. It runs the following command on macOS after preparing the signing profile and store config.
+
+   ```sh
+   shorebird patch ios --release-version=1.0.0+4 --track=staging --dart-define-from-file=store-config.json --export-options-plist="$HOME/export_options.plist"
+   ```
+
+2. **Android** — On the original Android release machine, use the reviewed commit, original upload signing configuration and the same `store-config.json` as the Play AAB. In PowerShell run the installed release CLI.
+
+   ```powershell
+   & C:/development/shorebird/bin/shorebird.bat patch android --release-version=1.0.0+4 --track=staging --dart-define-from-file=store-config.json
+   ```
+
+   Explicitly targeting `1.0.0+4` supplies the base version and Flutter revision to both patch builds. If Shorebird reports a native, asset or build-define mismatch, stop and reconcile the inputs with the original release. Keep the stored release assets' byte representation when checking out on Windows.
+
+3. **Verify on devices** — Check both staging patch numbers in the Shorebird console. On a spare Android test device, run `shorebird preview --platform android --release-version=1.0.0+4 --track=staging`. On macOS the corresponding command uses `--platform ios` and requires an archive signed for the test device. An App Store distribution profile prevents sideloading this archive. The installed TestFlight and Play copies use the default stable track. If the iOS archive has App Store signing and the iOS base is still TestFlight-only, promote the iOS patch to stable after checking its platform and scope, then test it on TestFlight before public distribution. See [Shorebird's iOS preview signing guide](https://docs.shorebird.dev/code-push/preview/#ios-signing).
+
+   On each patched device, allow the patch to download, close and reopen the app, and check the updated Arabic privacy notice offline. With notifications enabled, check a reviewed public title and both decisions for a test registration, including while the app is open, in the background and terminated. Confirm one alert per event and no private details.
+
+4. In the Shorebird console for `1.0.0+4`, change the verified staging patch or patches to `stable`. Confirm that both platform entries are present. Promotion reuses the tested artifacts. Devices need the installed `+4` base and a subsequent app launch after patch download. For Play, the account owner must first make the already-uploaded AAB available on the intended testing or production track for users to install it.
 
 The sender uses an application-defined 90-day freshness window. Firebase recommends tracking token refresh time and removing invalid tokens. [Firebase registration-token guidance](https://firebase.google.com/docs/cloud-messaging/manage-tokens)
 
@@ -247,7 +290,7 @@ The combined Firebase command above also runs `scripts/test-announcement-covers-
 | `lib/services/homework_service.dart` | Publishing-device binding before visible homework saves. |
 | `lib/services/public_installation.dart` | Separate installation credential and serialized enrollment/ownership changes. |
 | `lib/services/public_notifications_service.dart` | Synchronization on auth changes, permission changes, rotation, opt-out and app resume. |
-| `assets/legal/privacy-ar.txt` | Arabic disclosure for subscription ownership, opt-out and administrative retention. |
+| `lib/privacy_notice_ar.dart` | Arabic disclosure for subscription ownership, opt-out and administrative retention. |
 | `functions/announcement_visibility.js` | Authorized visibility move, recoverable cover replacement, cleanup and restore suppression. |
 | `functions/public_notifications.js` | Enrollment, publisher exclusion and per-installation delivery. |
 | `functions/registration_privacy.js` | Shared transaction-safe decisions and removal notification wording. |

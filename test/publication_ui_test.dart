@@ -13,6 +13,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:masjid_khalid_app/main.dart';
 import 'package:masjid_khalid_app/screens/account_settings_page.dart';
 import 'package:masjid_khalid_app/screens/activity_editor_dialog.dart';
+import 'package:masjid_khalid_app/screens/course_editor_dialog.dart';
+import 'package:masjid_khalid_app/screens/homework_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/announcements_page.dart';
 import 'package:masjid_khalid_app/widgets/support_contact_card.dart';
 
@@ -32,6 +34,35 @@ Widget frame(Widget child, {bool dark = false, double scale = 1}) =>
     );
 
 void main() {
+  testWidgets('Lock-screen title approval applies only to the reviewed wording',
+      (tester) async {
+    for (final editor in const [
+      AnnouncementEditorDialog(),
+      CourseEditorDialog(),
+      ActivityEditorDialog(),
+      HomeworkEditorDialog(),
+    ]) {
+      await tester.pumpWidget(frame(editor));
+      final field = find.byType(TextFormField).first;
+      final review = find.widgetWithText(CheckboxListTile, 'عرض العنوان في الإشعار');
+      CheckboxListTile tile() => tester.widget<CheckboxListTile>(review);
+      expect(tile().onChanged, isNull);
+      await tester.enterText(field, 'حلقة التجويد');
+      await tester.pump();
+      expect(tile().value, isFalse);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final checkbox = find.descendant(of: review, matching: find.byType(Checkbox));
+      await tester.ensureVisible(checkbox);
+      await tester.tap(checkbox);
+      await tester.pumpAndSettle();
+      expect(tile().value, isTrue);
+      await tester.enterText(field, 'عنوان مختلف');
+      await tester.pump();
+      expect(tile().value, isFalse);
+    }
+  });
+
   testWidgets('Activities label breaks between its two Arabic words', (
     tester,
   ) async {

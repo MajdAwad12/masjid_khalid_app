@@ -161,6 +161,39 @@ workflows:
         submit_to_testflight: false  # External beta review. Internal testing only needs the upload.
         submit_to_app_store: false
 
+  ios-shorebird-notification-patch:
+    name: Stage iOS notification patch for 1.0.0+4
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    integrations:
+      app_store_connect: Masjid iOS
+    environment:
+      flutter: '3.50.0'
+      xcode: '26.6'
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.masjidkhalidbinwaleed.masjidKhalidApp
+      groups:
+        - shorebird
+        - ios_store
+    scripts:
+      - name: Apply signing and restore the release inputs
+        script: |
+          set -euo pipefail
+          : "${SHOREBIRD_TOKEN:?Configure the shorebird environment group}"
+          xcode-project use-profiles --custom-export-options='{"destination":"export","manageAppVersionAndBuildNumber":false}'
+          python3 scripts/ios_release.py prepare 4 "$CM_BUILD_DIR/store-config.json"
+          flutter pub get --enforce-lockfile
+      - name: Stage the Shorebird patch
+        script: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git clone --quiet --depth 1 --branch v1.6.149 https://github.com/shorebirdtech/shorebird.git "$work/shorebird"
+          "$work/shorebird/bin/shorebird" patch ios --release-version=1.0.0+4 --track=staging \
+            --dart-define-from-file="$CM_BUILD_DIR/store-config.json" \
+            --export-options-plist="$HOME/export_options.plist"
+
   ios-upload-existing-build-3:
     name: Upload signed iOS 1.0.0 (3) to App Store Connect
     instance_type: mac_mini_m2

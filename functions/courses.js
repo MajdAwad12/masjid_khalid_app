@@ -169,6 +169,7 @@ function parseCourse(data) {
   }
   return {
     title, description, teacher, location,
+    pushTitleReviewed: data.reviewedPushTitle === title,
     capacity,
     startAt: ms === null ? null : Timestamp.fromMillis(ms),
     registrationMode: data.registrationMode,

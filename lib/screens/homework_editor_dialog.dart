@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/activity_item.dart';
 import '../services/homework_service.dart';
 import '../widgets/masjid_media.dart';
+import '../widgets/notification_title_review.dart';
 import '../widgets/masjid_section_style.dart';
 
 class HomeworkEditorDialog extends StatefulWidget {
@@ -25,6 +26,7 @@ class _HomeworkEditorDialogState extends State<HomeworkEditorDialog> {
   bool _removeOldImage = false;
   MosqueImageDraft? _newImage;
   bool _busy = false;
+  String? _reviewedPushTitle;
 
   @override
   void initState() {
@@ -110,6 +112,7 @@ class _HomeworkEditorDialogState extends State<HomeworkEditorDialog> {
       await HomeworkService.save(
         id: id,
         title: _title.text,
+        reviewedPushTitle: _reviewedPushTitle,
         body: _body.text,
         groupName: _group.text,
         dueAt: _dueAt,
@@ -167,6 +170,14 @@ class _HomeworkEditorDialogState extends State<HomeworkEditorDialog> {
                   validator: (v) =>
                       (v?.trim().isEmpty ?? true) ? 'أدخل عنوان الوظيفة' : null,
                 ),
+                if (_isVisible && widget.existing?.data()?['isVisible'] != true)
+                  NotificationTitleReview(
+                    controller: _title,
+                    reviewedTitle: _reviewedPushTitle,
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() => _reviewedPushTitle = value),
+                  ),
                 const SizedBox(height: 9),
                 TextFormField(
                   controller: _group,

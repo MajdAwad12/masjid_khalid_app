@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/activity_item.dart';
 import '../services/activities_service.dart';
 import '../widgets/masjid_media.dart';
+import '../widgets/notification_title_review.dart';
 import '../widgets/masjid_section_style.dart';
 
 class ActivityEditorDialog extends StatefulWidget {
@@ -30,6 +31,7 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
   late String _oldPath;
   bool _removePhoto = false;
   bool _busy = false;
+  String? _reviewedPushTitle;
 
   @override
   void initState() {
@@ -164,6 +166,7 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
       await ActivitiesService.save(
         id: id,
         title: _title.text,
+        reviewedPushTitle: _reviewedPushTitle,
         kind: _kind,
         description: _description.text,
         location: _location.text,
@@ -242,6 +245,14 @@ class _ActivityEditorDialogState extends State<ActivityEditorDialog> {
                       ? 'أدخل اسم النشاط أو الرحلة'
                       : null,
                 ),
+                if (_isVisible && widget.existing?.isVisible != true)
+                  NotificationTitleReview(
+                    controller: _title,
+                    reviewedTitle: _reviewedPushTitle,
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() => _reviewedPushTitle = value),
+                  ),
                 const SizedBox(height: 8),
                 TextFormField(
                   controller: _description,

@@ -17,6 +17,7 @@ class ActivitiesService {
   static Future<void> save({
     required String id,
     required String title,
+    String? reviewedPushTitle,
     required String kind,
     required String description,
     required String organizer,
@@ -33,6 +34,7 @@ class ActivitiesService {
     await _functions.httpsCallable('saveActivity').call({
       'activityId': id,
       'title': title.trim(),
+      'reviewedPushTitle': reviewedPushTitle,
       'kind': kind,
       'description': description.trim(),
       'organizer': organizer.trim(),

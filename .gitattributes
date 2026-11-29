@@ -1,1 +1,2 @@
 functions/**/*.js text eol=lf
+assets/legal/*.txt text eol=lf

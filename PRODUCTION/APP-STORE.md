@@ -14,7 +14,7 @@ The publisher must approve the legal entity, public support email and telephone,
 
 ## 2. Publish the Arabic legal and support pages
 
-The app bundles `assets/legal/privacy-ar.txt` and `assets/legal/terms-ar.txt` for offline reading under Settings. The website generator uses the same copy. Review the texts with the operator. Registration records are removed when the parent course or activity is deleted. Hiding an activity or reaching its end date keeps its records. The operator must define and carry out a recurring removal schedule if promising a time limit.
+The app bundles `lib/privacy_notice_ar.dart` and `assets/legal/terms-ar.txt` for offline reading under Settings. The website generator uses the same copy. Review the texts with the operator. Registration records are removed when the parent course or activity is deleted. Hiding an activity or reaching its end date keeps its records. The operator must define and carry out a recurring removal schedule if promising a time limit.
 
 1. Select an available Firebase Hosting site ID dedicated to these pages in project `masjid-khalid-app`, or use an existing dedicated site you control. Set `LEGAL_SITE_ID` in your shell to that ID. The production address is `https://SITE_ID.web.app` or a connected HTTPS custom domain.
 2. Run `cp PRODUCTION/config/store-config.example.json store-config.json` on first setup. Enter real public values for `SUPPORT_MANAGER_NAME` (operator or named contact), `SUPPORT_MANAGER_PHONE`, `SUPPORT_EMAIL` and `PRIVACY_POLICY_URL` (full HTTPS address ending in `/privacy`). Save UTF-8 JSON. Only public values belong here. Archive the same file privately with each release so patches use identical build inputs.

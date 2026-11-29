@@ -47,7 +47,7 @@ flutter config --jdk-dir "$env:JAVA_HOME"
 
 ## 4. Publish and verify the legal pages
 
-Approve the [Arabic privacy policy](assets/legal/privacy-ar.txt) and [terms of use](assets/legal/terms-ar.txt). Choose a dedicated Hosting site ID. In PowerShell set `$env:LEGAL_SITE_ID` to that ID. On macOS set `export LEGAL_SITE_ID=...` and use `"$LEGAL_SITE_ID"` in place of the PowerShell variable below. Run the site creation command only once for a new site.
+Approve the [Arabic privacy policy](lib/privacy_notice_ar.dart) and [terms of use](assets/legal/terms-ar.txt). Choose a dedicated Hosting site ID. In PowerShell set `$env:LEGAL_SITE_ID` to that ID. On macOS set `export LEGAL_SITE_ID=...` and use `"$LEGAL_SITE_ID"` in place of the PowerShell variable below. Run the site creation command only once for a new site.
 
 ~~~powershell
 $env:LEGAL_SITE_ID = Read-Host 'Dedicated Firebase Hosting site ID'

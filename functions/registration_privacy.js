@@ -32,6 +32,26 @@ function canNotify(doc) {
     doc.get("notifyAutomatic") === true);
 }
 
+function registrationNotification(doc) {
+  const status = doc.get("status");
+  if (status === "accepted" || status === "rejected") {
+    const program = {
+      course_registrations: "دورة",
+      activity_registrations: "رحلة أو نشاط",
+    }[doc.ref.parent.id];
+    if (!program) throw new Error("Unknown registration collection.");
+    const decision = status === "accepted" ? "قبول" : "رفض";
+    return {title: decision + " طلب التسجيل",
+      body: `تم ${decision} طلب تسجيلك في ${program}.`};
+  }
+  const removedFrom = doc.get("deviceVerified") && doc.get("removedFrom");
+  return {title: "تحديث بشأن التسجيل",
+    body: removedFrom === "accepted" ?
+      "أُلغيت المشاركة. افتح التطبيق لمراجعة التحديث." :
+      removedFrom ? "أُزيل الطلب. افتح التطبيق لمراجعة التحديث." :
+      "افتح التطبيق للاطلاع على التحديث."};
+}
+
 // Reserve a specific decision before contacting FCM. An ambiguous hand-off
 // must not be replayed: status remains available through verified lookup.
 async function deliverDecision(db, ref) {
@@ -68,11 +88,10 @@ async function deliverDecision(db, ref) {
     tx.update(ref, {notificationAttemptId: attemptId,
       notificationAttempts: attempts + 1, notificationState: "reserved",
       notificationStartedMs: Date.now()});
-    return {attemptId, token, removedFrom: doc.get("deviceVerified") ?
-      doc.get("removedFrom") : null};
+    return {attemptId, token};
   });
   if (!claim || claim.sent) return Boolean(claim?.sent);
-  const dispatch = await db.runTransaction(async (tx) => {
+  const notification = await db.runTransaction(async (tx) => {
     const doc = await tx.get(ref);
     if (!doc.exists || doc.get("notificationState") !== "reserved" ||
         doc.get("notificationAttemptId") !== claim.attemptId) return false;
@@ -82,18 +101,13 @@ async function deliverDecision(db, ref) {
       return false;
     }
     tx.update(ref, {notificationState: "sending"});
-    return true;
+    return registrationNotification(doc);
   });
-  if (!dispatch) return false;
+  if (!notification) return false;
   let state = "sent";
   let invalid = false;
   try {
-    await getMessaging().send({token: claim.token,
-      notification: {title: "لديك تحديث جديد",
-        body: claim.removedFrom === "accepted" ?
-          "أُلغيت المشاركة. افتح التطبيق لمراجعة التحديث." :
-          claim.removedFrom ? "أُزيل الطلب. افتح التطبيق لمراجعة التحديث." :
-          "افتح التطبيق للاطلاع على التحديث."},
+    await getMessaging().send({token: claim.token, notification,
       data: {type: "registration_update"},
       android: {priority: "high"}, apns: {payload: {aps: {sound: "default"}}},
     });

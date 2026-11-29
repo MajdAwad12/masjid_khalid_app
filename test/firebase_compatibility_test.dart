@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:masjid_khalid_app/models/activity_item.dart';
@@ -10,6 +11,7 @@ import 'package:masjid_khalid_app/screens/announcements_page.dart';
 import 'package:masjid_khalid_app/services/activities_service.dart';
 import 'package:masjid_khalid_app/services/backend_release.dart';
 import 'package:masjid_khalid_app/services/courses_service.dart';
+import 'package:masjid_khalid_app/services/course_notifications_service.dart';
 import 'package:masjid_khalid_app/services/public_installation.dart';
 import 'package:masjid_khalid_app/services/public_notifications_service.dart';
 import 'package:masjid_khalid_app/widgets/registration_roster.dart';
@@ -102,6 +104,23 @@ class _ContactSnapshot extends Fake implements DocumentSnapshot<Data> {
 }
 
 void main() {
+  test('Private foreground delivery uses one presenter and keeps legacy text scoped', () {
+    RemoteMessage message(String type) => RemoteMessage(
+      data: {'type': type},
+      notification: const RemoteNotification(
+        title: 'رفض طلب التسجيل',
+        body: 'تم رفض طلب تسجيلك في رحلة أو نشاط.',
+      ),
+    );
+    final decision = message('registration_update');
+    expect(registrationForegroundText(decision, isIOS: false),
+        'رفض طلب التسجيل — تم رفض طلب تسجيلك في رحلة أو نشاط.');
+    expect(registrationForegroundText(decision, isIOS: true), isNull);
+    expect(registrationForegroundText(message('new_public_item'), isIOS: false), isNull);
+    for (final type in ['course_decision', 'activity_decision']) {
+      expect(registrationForegroundText(message(type), isIOS: false), 'رفض طلب التسجيل');
+    }
+  });
   test('Past dates close registration without hiding courses or trips', () {
     final past = Timestamp(1, 0);
     for (final visible in [true, false]) {

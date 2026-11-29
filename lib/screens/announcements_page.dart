@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 import '../widgets/masjid_media.dart';
+import '../widgets/notification_title_review.dart';
 
 import 'dart:typed_data';
 
@@ -593,6 +594,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   String recordingUrl = '';
   bool _isImportant = false;
   bool _isSaving = false;
+  String? _reviewedPushTitle;
   Uint8List? _newImage;
   String? _imageContentType;
   String? _extension;
@@ -734,6 +736,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
       if (widget.document == null) {
         await PublicInstallation.confirmPublisher();
         await reference.set({
+          'pushTitleReviewed': _reviewedPushTitle == _titleController.text.trim(),
           if (recordedLesson) ...{
             'kind': 'recordedLesson',
             'recordingUrl': recordingUrl.trim(),
@@ -822,6 +825,14 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                     return null;
                   },
                 ),
+                if (widget.document == null)
+                  NotificationTitleReview(
+                    controller: _titleController,
+                    reviewedTitle: _reviewedPushTitle,
+                    onChanged: _isSaving
+                        ? null
+                        : (value) => setState(() => _reviewedPushTitle = value),
+                  ),
                 if (upgradedFirebaseBackend && widget.document == null)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,

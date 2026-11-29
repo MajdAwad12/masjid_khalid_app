@@ -100,6 +100,7 @@ const parseActivity = (d, id) => {
   }
   return {
     title, kind: d.kind,
+    pushTitleReviewed: d.reviewedPushTitle === title,
     description: textField(d.description, "description", 6000),
     organizer: textField(d.organizer, "organizer", 100),
     location: textField(d.location, "location", 160),

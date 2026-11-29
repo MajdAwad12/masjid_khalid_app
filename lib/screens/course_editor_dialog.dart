@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/course.dart';
 import '../services/courses_service.dart';
 import '../widgets/app_theme.dart';
+import '../widgets/notification_title_review.dart';
 
 class CourseEditorDialog extends StatefulWidget {
   final Course? existing;
@@ -25,6 +26,7 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
   late bool _isOpen;
   late bool _isVisible;
   bool _saving = false;
+  String? _reviewedPushTitle;
 
   @override
   void initState() {
@@ -84,6 +86,7 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
       await CoursesService.saveCourse(
         existing: widget.existing,
         title: _title.text,
+        reviewedPushTitle: _reviewedPushTitle,
         description: _description.text,
         teacher: _teacher.text,
         location: _location.text,
@@ -153,6 +156,14 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
                       ? 'أدخل اسم الدورة'
                       : null,
                 ),
+                if (_isVisible && widget.existing?.isVisible != true)
+                  NotificationTitleReview(
+                    controller: _title,
+                    reviewedTitle: _reviewedPushTitle,
+                    onChanged: _saving
+                        ? null
+                        : (value) => setState(() => _reviewedPushTitle = value),
+                  ),
                 const SizedBox(height: 8),
                 TextFormField(
                   controller: _description,

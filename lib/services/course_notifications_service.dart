@@ -16,6 +16,17 @@ import 'courses_service.dart';
 final GlobalKey<ScaffoldMessengerState> courseMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
 
+String? registrationForegroundText(RemoteMessage message, {required bool isIOS}) {
+  // iOS already presents the system banner when the app is open.
+  if (isIOS) return null;
+  final type = message.data['type'];
+  final title = message.notification?.title ?? 'تحديث بخصوص تسجيلك';
+  if (type == 'course_decision' || type == 'activity_decision') return title;
+  if (type != 'registration_update') return null;
+  final body = message.notification?.body ?? '';
+  return body.isEmpty ? title : '$title — $body';
+}
+
 class CourseNotificationsService with widgets.WidgetsBindingObserver {
   CourseNotificationsService._();
   static final CourseNotificationsService instance =
@@ -72,17 +83,10 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
       onError: (Object error) {},
     );
     _messageSubscription ??= FirebaseMessaging.onMessage.listen((message) {
-      if (message.data['type'] != 'registration_update' &&
-          message.data['type'] != 'course_decision' &&
-          message.data['type'] != 'activity_decision') {
-        return;
+      final text = registrationForegroundText(message, isIOS: Platform.isIOS);
+      if (text != null) {
+        courseMessengerKey.currentState?.showSnackBar(SnackBar(content: Text(text)));
       }
-      // iOS displays the system banner via foreground presentation options.
-      if (Platform.isIOS) return;
-      final title = message.notification?.title ?? 'تحديث بخصوص تسجيلك';
-      courseMessengerKey.currentState?.showSnackBar(
-        SnackBar(content: Text(title)),
-      );
     });
     await refreshTokenSync();
   }

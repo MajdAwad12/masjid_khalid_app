@@ -32,13 +32,14 @@ const mocks = {
 Module._load=function(name,parent,isMain){if(mocks[name])return mocks[name];return originalLoad.apply(this,arguments);};
 const courses = require(path.join(root,'courses.js'));
 const activities = require(path.join(root,'activities.js'));
+const homework = require(path.join(root,'homework.js'));
 const publicPush = require(path.join(root,'public_notifications.js'));
 Module._load=originalLoad;
 
 class Database {
   constructor(){this.tables = new Map();}
   table(name){if(!this.tables.has(name))this.tables.set(name,new Map());return this.tables.get(name);}
-  ref(name,id){return {id, name, db:this, collection:child=>this.collection(name+"/"+id+"/"+child), get:async()=>this.snapshot(name,id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
+  ref(name,id){return {id, name, parent:{id:name}, firestore:this, db:this, collection:child=>this.collection(name+"/"+id+"/"+child), get:async()=>this.snapshot(name,id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
   snapshot(name,id){const value=this.table(name).get(id);return {
     exists:value!==undefined,id,ref:this.ref(name,id),get:(key)=>value?.[key],
     data:()=>value?{...value}:undefined,
@@ -76,6 +77,10 @@ async function testDecisionRecovery(kind){
   const oldToken='OLD_TOKEN_'+'X'.repeat(40);
   const hash=(s)=>crypto.createHash('sha256').update(s).digest('hex');
   const isCourse=kind==='course';
+  const accepted={title:'قبول طلب التسجيل',body:isCourse?
+    'تم قبول طلب تسجيلك في دورة.':'تم قبول طلب تسجيلك في رحلة أو نشاط.'};
+  const rejected={title:'رفض طلب التسجيل',body:isCourse?
+    'تم رفض طلب تسجيلك في دورة.':'تم رفض طلب تسجيلك في رحلة أو نشاط.'};
   const collection=isCourse?'course_registrations':'activity_registrations';
   const itemId=isCourse?'courseId':'activityId';
   const secret=hash(isCourse?`course-device\0${deviceKey}`:`activity-installation\0${deviceKey}`);
@@ -91,7 +96,7 @@ async function testDecisionRecovery(kind){
   assert.deepEqual(result,{synced:true});
   assert.equal(db.snapshot(collection,id).get('notificationState'),'sent');
   assert.deepEqual(delivered.at(-1).data,{type:'registration_update'});
-  assert.deepEqual(delivered.at(-1).notification,{title:'لديك تحديث جديد',body:'افتح التطبيق للاطلاع على التحديث.'});
+  assert.deepEqual(delivered.at(-1).notification,accepted);
   assert.equal(delivered.at(-1).token,token);
   const before=delivered.length;
   result=await fn.handle({data});
@@ -108,6 +113,7 @@ async function testDecisionRecovery(kind){
   result=await fn.handle({data});
   assert.deepEqual(result,{synced:true});
   assert.deepEqual(delivered.at(-1).data,{type:'registration_update'});
+  assert.deepEqual(delivered.at(-1).notification,rejected);
 
   const row=db.table(collection).get(id);
   Object.assign(row,{notificationState:'ready',notificationAttempts:0,deviceVerified:false});
@@ -157,6 +163,7 @@ async function testDecisionRecovery(kind){
   await created.handle({data:db.snapshot(collection,id)});
   await created.handle({data:db.snapshot(collection,id)});
   assert.equal(delivered.length,noExtra+1);
+  assert.deepEqual(delivered.at(-1).notification,accepted);
   assert.equal(delivered.at(-1).token,oldToken,'previously invalid token stays suppressed');
   assert.deepEqual(delivered.at(-1).data,{type:"registration_update"});
   const rotated="ROTATED_TOKEN_"+"R".repeat(40);
@@ -176,7 +183,79 @@ async function testDecisionRecovery(kind){
     assert.match(delivered.at(-1).notification.body,from==='accepted'? /أُلغيت المشاركة/ : /أُزيل الطلب/);
     assert.equal(delivered.at(-1).data.type,'registration_update');
   }
-  console.log(`PASS ${kind}: generic payload, preverification and automatic delivery, rotation, invalidation, bounded retries, interrupted sends and deduplication`);
+  // Exercise the real decision callable through both reversals and replay.
+  const programId=row[itemId];
+  const parents=isCourse?'courses':'activities';
+  db.table(parents).set(programId,{capacity:10});
+  db.table(kind+'_counts').set(programId,{pendingCount:1,acceptedCount:0,rejectedCount:0});
+  Object.assign(row,{status:'pending',removed:false,deviceVerified:true,phone:'0501234567'});
+  const decide=isCourse?functions.decideCourseRegistration:functions.decideActivityRegistration;
+  const decideFrom=(expectedStatus,decision)=>decide.handle({data:{
+    [itemId]:programId,registrationId:id,expectedStatus,decision}});
+  for(const [from,to,expected] of [['pending','accepted',accepted],['accepted','rejected',rejected],
+    ['rejected','accepted',accepted]]){
+    const start=delivered.length;
+    await decideFrom(from,to);
+    assert.equal(row.status,to);
+    assert.deepEqual(delivered.at(-1).notification,expected);
+    assert.deepEqual(delivered.at(-1).data,{type:'registration_update'});
+    await decideFrom(to,to);
+    await worker.handle({data:{after:db.snapshot(collection,id)}});
+    await assert.rejects(decideFrom(from,to),/Registration changed/);
+    assert.equal(delivered.length,start+1);
+  }
+  // A reversal after reservation invalidates the older attempt before send.
+  const transact=db.runTransaction.bind(db);
+  let reverseOnReservation=true;
+  db.runTransaction=async callback=>{
+    const result=await transact(callback);
+    if(reverseOnReservation && result?.attemptId){
+      reverseOnReservation=false;
+      await decideFrom('rejected','accepted');
+    }
+    return result;
+  };
+  const beforeSuperseded=delivered.length;
+  await decideFrom('accepted','rejected');
+  assert.equal(row.status,'accepted');
+  assert.equal(delivered.length,beforeSuperseded+1);
+  assert.deepEqual(delivered.at(-1).notification,accepted);
+  db.runTransaction=transact;
+
+  // A late failure from FCM for an earlier decision cannot invalidate the
+  // destination or overwrite the newer decision's successful receipt.
+  duringSend=async()=>{
+    await decideFrom('rejected','accepted');
+    failNext='messaging/invalid-registration-token';
+  };
+  const beforeLateFailure=delivered.length;
+  await decideFrom('accepted','rejected');
+  await worker.handle({data:{after:db.snapshot(collection,id)}});
+  assert.equal(row.notificationState,'sent');
+  assert.equal(row.fcmToken,rotated);
+  assert.equal(delivered.length,beforeLateFailure+1);
+  assert.deepEqual(delivered.at(-1).notification,accepted);
+  console.log(`PASS ${kind}: Arabic decisions, both reversals, preverification and automatic delivery, rotation, bounded retries and deduplication`);
+}
+
+async function testPublisherSaves() {
+  const db = new Database();
+  const deps = {db, requireAdmin: async () => 'publisher'};
+  const id = 'publication12345';
+  const title = 'حلقة التجويد';
+  const program = {registrationMode:'approval', isOpen:true, isVisible:true};
+  db.table('courses').set(id, {isVisible:false});
+  for (const [collection, save, data] of [
+    ['courses', courses.makeCourseFunctions(deps).saveCourse, {...program, courseId:id}],
+    ['activities', activities.makeActivityFunctions(deps).saveActivity, {...program, activityId:id, kind:'trip'}],
+    ['homework', homework.makeHomeworkFunctions(deps).saveHomework, {homeworkId:id, isVisible:true}],
+  ]) {
+    for (const review of [{reviewedPushTitle:title}, {}, {reviewedPushTitle:'عنوان سابق'}]) {
+      await save.handle({data:{...data, title, ...review}});
+      assert.equal(db.snapshot(collection,id).get('pushTitleReviewed'), review.reviewedPushTitle===title);
+    }
+  }
+  console.log('PASS publisher saves bind review to the exact title and clear it on unreviewed or legacy edits');
 }
 
 async function testPublic(){
@@ -205,29 +284,53 @@ async function testPublic(){
     data:{deviceKey:keys[1],bindPublisher:true}});
   await assert.rejects(fns.syncPublicInstallation.handle({data:{deviceKey:keys[0],bindPublisher:true}}));
   await assert.rejects(sync(5,null,tokens[0]));
-  const published={title:'private name 12345678',isVisible:true,createdBy:'A'};
+  const published={title:'مراجعة سورة الكهف',isVisible:true,createdBy:'A'};
   for (const [kind, trigger] of [['courses', 'notifyNewCourse'], ['activities', 'notifyNewActivity']]) {
     const delayed=event(kind,published);
     db.table(kind).delete(delayed.params.itemId);
     await fns[trigger].handle(delayed);
     assert.ok(!db.table('security_public_notification_deliveries').has(kind+'_'+delayed.params.itemId));
   }
-  for(const [name,kind] of Object.entries({notifyNewAnnouncement:'announcements',notifyNewCourse:'courses',
-    notifyNewActivity:'activities',notifyNewHomework:'homework'})){
-    const fn=fns[name], e=event(kind,published);
+  for(const [name,kind,subtype,heading,section] of [
+    ['notifyNewAnnouncement','announcements',null,'📢 إعلان جديد من المسجد','1'],
+    ['notifyNewAnnouncement','announcements','recordedLesson','درس مسجّل جديد','1'],
+    ['notifyNewCourse','courses',null,'📚 دورة جديدة في المسجد','2'],
+    ['notifyNewActivity','activities','activity','نشاط جديد في المسجد','3'],
+    ['notifyNewActivity','activities','trip','رحلة جديدة','3'],
+    ['notifyNewHomework','homework',null,'✏️ وظيفة بيتية جديدة','4'],
+  ]){
+    const record={...published,kind:subtype,pushTitleReviewed:true,fullName:'اسم مشارك خاص',phone:'0501234567',
+      recordingUrl:'https://example.invalid/private',description:'وصف خاص'};
+    const fn=fns[name], e=event(kind,record);
     const start=delivered.length;
     await fn.handle(e); await fn.handle(e);
     const sends=delivered.slice(start);
     assert.deepEqual(sends.map(m=>m.token).sort(),[tokens[2],tokens[3],tokens[4]].sort());
-    assert.ok(sends.every(m=>!JSON.stringify(m.notification).includes(published.title)));
+    for (const m of sends) {
+      assert.deepEqual(m.notification,{title:heading,body:published.title});
+      assert.deepEqual(m.data,{type:'new_public_item',section,
+        kind:subtype==='recordedLesson'?'recordedLesson':kind});
+      assert.deepEqual(m.apns,{payload:{aps:{sound:'default'}}});
+      assert.deepEqual(m.android,{priority:'high'});
+    }
     await fn.handle(event(kind,{...published,title:'edited'},published,e.params.itemId));
     assert.equal(delivered.length,start+3);
   }
-  const lessonStart=delivered.length;
-  await fns.notifyNewAnnouncement.handle(event('announcements',{...published,kind:'recordedLesson',recordingUrl:'https://example.invalid/lesson'}));
-  assert.equal(delivered.length,lessonStart+3);
-  assert.equal(delivered.at(-1).data.kind,'recordedLesson');
-  assert.equal(delivered.at(-1).notification.title,'درس مسجّل جديد');
+  for (const title of ['اتصل على ٠٥٠-١٢٣-٤٥٦٧','البريد test@example.invalid',
+    'مراجعة https://example.invalid/participant','أ'.repeat(5000)]) {
+    const start=delivered.length;
+    await fns.notifyNewAnnouncement.handle(event('announcements',{...published,title,pushTitleReviewed:true}));
+    assert.equal(delivered.length,start+3);
+    assert.ok(delivered.slice(start).every(m=>m.notification.body==='افتح التطبيق للاطلاع على التفاصيل.'));
+  }
+  const unreviewed=event('announcements',{...published,title:'اسم شخص خاص'});
+  const renamed=event('courses',{...published,pushTitleReviewed:true});
+  db.table('courses').set(renamed.params.itemId,{...published,title:'اسم شخص خاص',pushTitleReviewed:true});
+  const withheld=delivered.length;
+  await fns.notifyNewAnnouncement.handle(unreviewed);
+  await fns.notifyNewCourse.handle(renamed);
+  assert.equal(delivered.length,withheld+6);
+  assert.ok(delivered.slice(withheld).every(m=>m.notification.body==='افتح التطبيق للاطلاع على التفاصيل.'));
   await sync(1,null); // signed-out shared device becomes eligible again
   const rotated='rotation:'+keys[2];
   await sync(2,'B',rotated);
@@ -289,6 +392,6 @@ async function testPublic(){
   assert.equal(delivered.slice(beforePages).filter(msg=>msg.token.startsWith('page:')).length,45);
   console.log('PASS five publication types: anonymous and other admins, two publisher devices, auth changes, rotation, invalidation, retry, draft/edit/restore suppression, legacy expiry ignored');
 }
-(async()=>{await testDecisionRecovery('course');await testDecisionRecovery('activity');await testPublic();
+(async()=>{await testDecisionRecovery('course');await testDecisionRecovery('activity');await testPublisherSaves();await testPublic();
   console.log('PASS: all notification logic mocks (no real Firebase or device delivery).');
 })().catch(e=>{console.error(e);process.exitCode=1;});
