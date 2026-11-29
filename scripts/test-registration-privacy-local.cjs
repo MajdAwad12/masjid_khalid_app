@@ -34,8 +34,8 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
     };
     const manage = (args,auth=token) => call('manage'+kind+'Registration',
       {[field]:program.id,...args},auth);
-    const lookup = async deviceKey => {
-      const response = await call('my'+kind+'Registrations',{deviceKey});
+    const lookup = async (deviceKey, inboxKey) => {
+      const response = await call('my'+kind+'Registrations',{deviceKey,inboxKey});
       assert.equal(response.status,200);
       return response.body.result;
     };
@@ -351,6 +351,47 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.equal(listed,105);
       assert.equal(seen.size,105);
       assert.ok(!seen.has('Paged participant 105'));
+      const device = fresh(), proof = fresh(), foreignProof = fresh();
+      const oldRequest=await submit({...fixture('Legacy pending access'),deviceKey:other});
+      assert.deepEqual(oldRequest,acceptedResponse);
+      assert.equal((await lookup(other,proof)).needsLegacyVerification,true);
+      const secureLookup = () => lookup(device,proof);
+      const first = {...data,deviceKey:device,inboxKey:proof,fullName:'Secure First'};
+      assert.equal((await submit({...first,inboxKey:'invalid'})).status,400);
+      assert.deepEqual(await submit(first),acceptedResponse);
+      assert.deepEqual(await submit(first),acceptedResponse);
+      const firstPage = await secureLookup();
+      assert.equal(firstPage.needsLegacyVerification,false);
+      assert.equal(firstPage.registrations.length,1);
+      const [entry] = firstPage.registrations;
+      assert.equal(entry.fullName,first.fullName);
+      assert.equal(entry[lower+'Title'],'Updated program title');
+      assert.equal(entry.status,'pending');
+      assert.equal(entry.deviceVerified,false);
+      assert.equal(entry.installationAccess,true);
+      for (const privateField of ['phone','deviceKey','inboxKey','inboxKeyHash','deviceKeyHash','fcmToken']) {
+        assert.ok(!(privateField in entry));
+      }
+      const secureDoc=(await rows()).docs.find(doc=>doc.get('fullName')===first.fullName);
+      assert.equal(secureDoc.get('inboxKeyHash'),createHash('sha256')
+        .update('registration-inbox-v1\0'+proof).digest('hex'));
+      assert.ok(!JSON.stringify(secureDoc.data()).includes(proof));
+      assert.equal((await fetch(apiRoot+'/'+secureDoc.ref.path)).status,403);
+      await program.update({registrationMode:'automatic'});
+      await submit({...first,fullName:'Secure Second'});
+      const familyInbox = (await secureLookup()).registrations;
+      assert.equal(familyInbox.length,2);
+      assert.equal(familyInbox.find(item=>item.fullName==='Secure Second').status,'accepted');
+      for(const status of ['accepted','rejected','accepted']) {
+        assert.equal((await decide(secureDoc.ref,status)).status,200);
+        assert.equal((await secureLookup()).registrations.find(item=>item.fullName===first.fullName).status,status);
+      }
+      assert.deepEqual(await submit({...first,deviceKey:other,inboxKey:foreignProof}),acceptedResponse);
+      assert.equal((await verifyKey(secureDoc.ref,device)).status,200);
+      for(const [id,secret] of [[device,undefined],[device,foreignProof],[other,proof],[other,foreignProof]]) {
+        assert.deepEqual((await lookup(id,secret)).registrations,[]);
+      }
+      console.log('PASS '+kind+': immediate private inbox for multiple participants, decision reversals, restart credentials, no cross-device claim or duplicate transfer');
       console.log('PASS '+kind+': immediate pending/automatic seats, concurrent admission, duplicates, full, preverification decisions, seat release, privacy, legacy records, active cap, rate limit and pagination');
     } finally {
       const items=await rows();

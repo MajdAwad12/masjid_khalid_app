@@ -10,7 +10,7 @@ const {getStorage} = require("firebase-admin/storage");
 const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage, syncPage,
+  verificationReference, verifiedPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
@@ -223,6 +223,7 @@ function makeActivityFunctions({db, requireAdmin}) {
           const fullName = textField(d.fullName, "fullName", 80, 3);
           const phone = normalizedPhone(d.phone);
           const hashKey = deviceHash(d.deviceKey);
+          const inboxHash = inboxKeyHash(d.inboxKey);
           const fcmToken = tokenField(d.fcmToken);
           await rateLimit(db, req, hashKey);
           const actRef = activities.doc(id);
@@ -247,6 +248,7 @@ function makeActivityFunctions({db, requireAdmin}) {
             tx.create(ref, {activityId: id,
               activityTitle: act.get("title") || "", fullName, phone,
               deviceKeyHash: hashKey, fcmToken,
+              ...(inboxHash ? {inboxKeyHash: inboxHash} : {}),
               ...initialRegistration(status), source: "public",
               createdAt: FieldValue.serverTimestamp(),
             });
@@ -305,7 +307,7 @@ function makeActivityFunctions({db, requireAdmin}) {
         async (req) => {
           const keyHash = deviceHash(req.data?.deviceKey);
           const snapshot = await verifiedPage(db, "activity_registrations",
-              keyHash, req.data?.cursor);
+              keyHash, req.data?.cursor, req.data?.inboxKey);
           const ids = [...new Set(snapshot.docs.map((x) => x.get("activityId"))
               .filter((id) => typeof id === "string"))];
           const titles = new Map();
@@ -313,10 +315,16 @@ function makeActivityFunctions({db, requireAdmin}) {
             const doc = await activities.doc(id).get();
             if (doc.exists) titles.set(id, doc.get("title") || "");
           }));
-          return {reference: verificationReference(keyHash),
+          const legacy = !req.data?.inboxKey ||
+            snapshot.needsLegacyVerification;
+          const reference = legacy ? verificationReference(keyHash) : null;
+          return {
+            reference,
+            needsLegacyVerification: snapshot.needsLegacyVerification,
             nextCursor: snapshot.nextCursor,
             registrations: snapshot.docs.map((doc) => ({
-              deviceVerified: true,
+              deviceVerified: doc.get("deviceVerified") === true,
+              installationAccess: Boolean(doc.get("inboxKeyHash")),
               activityId: doc.get("activityId"),
               activityTitle: titles.get(doc.get("activityId")) ||
               doc.get("activityTitle") || "",

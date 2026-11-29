@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:masjid_khalid_app/screens/activities_page.dart';
 import 'package:masjid_khalid_app/screens/courses_page.dart';
 import 'package:masjid_khalid_app/services/backend_release.dart';
+import 'package:masjid_khalid_app/services/registration_credential.dart';
+import 'package:masjid_khalid_app/services/registration_privacy.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,6 +19,41 @@ void main() {
   setUpAll(() async {
     setupFirebaseCoreMocks();
     await Firebase.initializeApp();
+  });
+  setUp(() => debugRegistrationCredential = () => 'b' * 64);
+  tearDown(() => debugRegistrationCredential = null);
+
+  test('a submission persists access before any RPC and shares it with a fresh inbox lookup', () async {
+    final calls = <Map>[];
+    const codec = StandardMessageCodec();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel =
+        'dev.flutter.pigeon.cloud_functions_platform_interface.CloudFunctionsHostApi.call';
+    messenger.setMockMessageHandler(channel, (bytes) async {
+      final call = (codec.decodeMessage(bytes) as List).single as Map;
+      calls.add(call);
+      return codec.encodeMessage([
+        {'registrations': [], 'needsLegacyVerification': false},
+      ]);
+    });
+    addTearDown(() => messenger.setMockMessageHandler(channel, null));
+    final key = 'a' * 64;
+    debugRegistrationCredential = () => throw StateError('Storage unavailable');
+    await expectLater(
+      submitRegistration('registerForCourse', {'deviceKey': key}),
+      throwsStateError,
+    );
+    expect(calls, isEmpty);
+    for (final kind in ['Course', 'Activity']) {
+      debugRegistrationCredential = () => 'b' * 64;
+      await submitRegistration('registerFor$kind', {'deviceKey': key});
+      await readRegistrationInbox('my${kind}Registrations', key);
+    }
+    expect(calls, hasLength(4));
+    for (final call in calls) {
+      expect(call['parameters'], {'deviceKey': key, 'inboxKey': 'b' * 64});
+    }
   });
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
@@ -103,10 +140,11 @@ void main() {
           ]) {
             response.complete([
               {
-                'reference': 'abcdef012345',
+                'needsLegacyVerification': false,
                 'registrations': [
                   {
-                    'deviceVerified': true,
+                    'installationAccess': true,
+                    'deviceVerified': false,
                     'fullName': 'زيد',
                     (course ? 'courseTitle' : 'activityTitle'): 'اسم البرنامج',
                     'status': status,
@@ -118,6 +156,7 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.textContaining('اسم البرنامج'), findsOneWidget);
             expect(find.text('اسم المسجل: زيد'), findsOneWidget);
+            expect(find.textContaining('مرجع'), findsNothing);
             expect(find.text(label), findsOneWidget);
             await refresh();
           }
@@ -130,11 +169,11 @@ void main() {
           expect(find.textContaining('تعذر الاتصال بالخادم'), findsOneWidget);
           await refresh();
           response.complete([
-            {'reference': 'abcdef012345', 'registrations': []},
+            {'needsLegacyVerification': false, 'registrations': []},
           ]);
           await tester.pumpAndSettle();
           expect(
-            find.text('لا توجد حالات متاحة للعرض بعد تحقق الإدارة.'),
+            find.text('لا توجد تسجيلات متاحة للعرض من هذا الجهاز.'),
             findsOneWidget,
           );
           expect(requests, hasLength(8));
@@ -143,7 +182,10 @@ void main() {
               request['functionName'],
               course ? 'myCourseRegistrations' : 'myActivityRegistrations',
             );
-            expect(request['parameters'], {'deviceKey': key});
+            expect(request['parameters'], {
+              'deviceKey': key,
+              'inboxKey': 'b' * 64,
+            });
           }
           await tester.pumpWidget(const SizedBox());
         }, skip: !upgradedFirebaseBackend);

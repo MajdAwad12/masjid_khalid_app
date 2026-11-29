@@ -19,7 +19,7 @@ class RegistrationReference extends StatelessWidget {
       final reference = snapshot.data?.reference ?? '';
       if (reference.isEmpty) return const SizedBox.shrink();
       return SelectableText(
-        'مرجع هذا الجهاز للتحقق مع الإدارة: $reference',
+        'للتسجيلات القديمة فقط، مرجع هذا الجهاز للتحقق مع الإدارة: $reference',
         style: Theme.of(context).textTheme.bodySmall,
       );
     },

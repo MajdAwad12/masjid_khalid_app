@@ -174,17 +174,49 @@ function recoverDecisionCreates(db, collection) {
       (event) => recover(db, event.data));
 }
 
-async function verifiedPage(db, collection, keyHash, cursor) {
-  let query = db.collection(collection).where("deviceKeyHash", "==", keyHash)
-      .where("deviceVerified", "==", true).orderBy(FieldPath.documentId());
+function inboxKeyHash(key) {
+  // Installed clients before secure inboxes.
+  if (key === undefined) return null;
+  if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) {
+    throw new HttpsError("invalid-argument", "Invalid inbox credential.");
+  }
+  return digest("registration-inbox-v1\0" + key);
+}
+
+async function verifiedPage(db, collection, keyHash, cursor, inboxKey) {
+  const proof = inboxKeyHash(inboxKey);
+  let query = db.collection(collection).where("deviceKeyHash", "==", keyHash);
+  if (!proof) query = query.where("deviceVerified", "==", true);
+  query = query.orderBy(FieldPath.documentId());
   if (cursor != null) {
     if (typeof cursor !== "string" || !/^[a-f0-9]{64}$/.test(cursor)) {
       throw new HttpsError("invalid-argument", "Invalid page cursor.");
     }
     query = query.startAfter(cursor);
   }
-  const {docs} = await query.limit(pageSize).get();
-  return {docs, nextCursor: docs.length === pageSize ? docs.at(-1).id : null};
+  // Never grant or transfer access on a duplicate submission. The digest is
+  // bound at creation, independently of the staff flag used by seat limits.
+  const docs = [];
+  let needsLegacyVerification = false;
+  for (;;) {
+    const snapshot = await query.limit(pageSize).get();
+    for (const row of snapshot.docs) {
+      const stored = row.get("inboxKeyHash");
+      if (stored === undefined && row.get("deviceVerified") !== true) {
+        needsLegacyVerification = true;
+      } else if (stored === undefined || (proof && stored === proof)) {
+        docs.push(row);
+        // Only return a cursor for a record the caller may actually see.
+        if (docs.length === pageSize) {
+          return {docs, needsLegacyVerification, nextCursor: row.id};
+        }
+      }
+    }
+    if (snapshot.size < pageSize) {
+      return {docs, needsLegacyVerification, nextCursor: null};
+    }
+    query = query.startAfter(snapshot.docs.at(-1));
+  }
 }
 
 async function syncPage(db, collection, keyHash, token) {
@@ -318,6 +350,6 @@ function staffRegistrationAction({db, requireAdmin, kind, parentId, regId}) {
 }
 
 module.exports = {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage,
+  verificationReference, verifiedPage, inboxKeyHash,
   syncPage, newDecision, deliverDecision,
   recoverDecisionUpdates, recoverDecisionCreates};

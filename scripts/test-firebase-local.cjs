@@ -67,6 +67,12 @@ async function main() {
     });
     const token=await login(baseEmail,firstPass);
     check((await listUsers(token)).status===200,'active administrator may list users');
+    if (process.argv.includes('--registrations-only')) {
+      await require('./test-registration-privacy-local.cjs').testRegistrationPrivacy({
+        db, call, token, apiRoot: `http://${HOST}:8080/v1/projects/${PROJECT}/databases/(default)/documents`,
+      });
+      return;
+    }
     for (const [region, name] of [
       ['us-central1', 'deleteExpiredAnnouncements'],
       ['me-west1', 'autoHideActivities'],

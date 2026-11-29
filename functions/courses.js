@@ -12,7 +12,7 @@ const {getStorage} = require("firebase-admin/storage");
 const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, staffRegistrationAction,
-  verificationReference, verifiedPage, syncPage,
+  verificationReference, verifiedPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
   recoverDecisionCreates} =
     require("./registration_privacy");
@@ -301,6 +301,7 @@ function makeCourseFunctions({db, requireAdmin}) {
           const fullName = limitedText(data.fullName, "fullName", 80, 3);
           const phone = normalizePhone(data.phone);
           const deviceKeyHash = validDeviceKey(data.deviceKey);
+          const inboxHash = inboxKeyHash(data.inboxKey);
           const fcmToken = validToken(data.fcmToken);
           await rateLimitPublicRegistration(db, request, deviceKeyHash);
           const courseRef = db.collection("courses").doc(courseId);
@@ -330,6 +331,7 @@ function makeCourseFunctions({db, requireAdmin}) {
             tx.create(registrationRef, {
               courseId, courseTitle: course.get("title") || "",
               fullName, phone, deviceKeyHash, fcmToken,
+              ...(inboxHash ? {inboxKeyHash: inboxHash} : {}),
               ...initialRegistration(status), removed: false,
               createdAt: FieldValue.serverTimestamp(),
             });
@@ -394,7 +396,7 @@ function makeCourseFunctions({db, requireAdmin}) {
         async (request) => {
           const deviceKeyHash = validDeviceKey(request.data?.deviceKey);
           const snapshots = await verifiedPage(db, "course_registrations",
-              deviceKeyHash, request.data?.cursor);
+              deviceKeyHash, request.data?.cursor, request.data?.inboxKey);
           const courseIds = [...new Set(snapshots.docs
               .map((item) => item.get("courseId"))
               .filter((id) => typeof id === "string" &&
@@ -406,10 +408,17 @@ function makeCourseFunctions({db, requireAdmin}) {
               currentTitles.set(courseId, course.get("title") || "");
             }
           }));
-          return {reference: verificationReference(deviceKeyHash),
+          const legacy = !request.data?.inboxKey ||
+            snapshots.needsLegacyVerification;
+          const reference = legacy ?
+            verificationReference(deviceKeyHash) : null;
+          return {
+            reference,
+            needsLegacyVerification: snapshots.needsLegacyVerification,
             nextCursor: snapshots.nextCursor,
             registrations: snapshots.docs.map((item) => ({
-              deviceVerified: true,
+              deviceVerified: item.get("deviceVerified") === true,
+              installationAccess: Boolean(item.get("inboxKeyHash")),
               courseId: item.get("courseId"),
               courseTitle: currentTitles.get(item.get("courseId")) ||
               item.get("courseTitle") || "",

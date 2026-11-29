@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -21,9 +20,9 @@ class LegalPage extends StatefulWidget {
 }
 
 class _LegalPageState extends State<LegalPage> {
-  late final copy = widget.privacy
-      ? Future.value(privacyNoticeAr.trim())
-      : rootBundle.loadString('assets/legal/terms-ar.txt');
+  late final copy = Future.value(
+    (widget.privacy ? privacyNoticeAr : termsNoticeAr).trim(),
+  );
 
   @override
   Widget build(BuildContext context) {

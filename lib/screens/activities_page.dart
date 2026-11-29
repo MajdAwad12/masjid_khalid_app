@@ -107,7 +107,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     if (!mounted || submitted != true) return;
     _notice(
       upgradedFirebaseBackend
-          ? 'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. تظهر الحالة في «تسجيلاتي» بعد تحقق الإدارة من المشارك والجهاز.'
+          ? 'استلمنا طلبك. هذه الرسالة لا تؤكد حجز مقعد. يمكنك متابعة حالة تسجيلك في «تسجيلاتي».'
           : 'استلمنا طلبك. للاستفسار عن حالته تواصل مع إدارة المسجد.',
     );
   }
@@ -647,7 +647,7 @@ class _MyActivityRegistrationsDialogState
           }
           final items = snapshot.data!.entries;
           if (items.isEmpty) {
-            return const Text('لا توجد حالات متاحة للعرض بعد تحقق الإدارة.');
+            return const Text('لا توجد تسجيلات متاحة للعرض من هذا الجهاز.');
           }
           return SizedBox(
             height: (items.length * 123.0).clamp(130.0, 385.0),
