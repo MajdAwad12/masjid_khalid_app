@@ -144,9 +144,28 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       await program.update({isVisible:true,registrationMode:'approval'});
       assert.equal((await verifyKey(row,key)).status,200);
       await counts(1,0,0);
+      await program.update({title:'Updated program title'});
+      const assertInbox = async status => {
+        const {registrations} = await lookup(key);
+        assert.equal(registrations.length, 1);
+        const [entry] = registrations;
+        assert.equal(entry[lower+'Title'], 'Updated program title');
+        assert.equal(entry.fullName, data.fullName);
+        assert.equal(entry.status, status);
+        for (const privateField of ['phone','deviceKeyHash','fcmToken']) {
+          assert.ok(!(privateField in entry));
+        }
+        assert.deepEqual((await lookup(other)).registrations, []);
+      };
+      await assertInbox('pending');
+      for (const status of ['accepted','rejected','accepted']) {
+        assert.equal((await decide(row,status)).status,200);
+        await assertInbox(status);
+      }
       const legacyArgs=await prepare(row);
       await manage({...legacyArgs,action:'erase'});
       await counts(0,0,0);
+      assert.deepEqual((await lookup(key)).registrations, []);
 
       const decideFrom = (ref,decision,expectedStatus) => call('decide'+kind+'Registration',{
         [field]:program.id,registrationId:ref.id,decision,expectedStatus
@@ -312,7 +331,7 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
         (kind==='Course'?'course-device':'activity-installation')+'\0'+pagedKey).digest('hex');
       for(let i=0;i<106;i++)pageBatch.set(roster.doc(fresh()),
         {[field]:program.id,deviceKeyHash:pageHash,deviceVerified:i<105,
-          status:'accepted',decidedBy:'automatic',notificationState:'sent'});
+          fullName:'Paged participant '+i,status:'accepted',decidedBy:'automatic',notificationState:'sent'});
       await pageBatch.commit();
       const testToken='local-only-token-for-already-completed-records';
       assert.deepEqual((await sync(pagedKey,testToken)).body.result,{synced:true});
@@ -321,13 +340,17 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.equal(synced.size,106);
       assert.ok(synced.docs.every(doc=>doc.get('fcmToken')===testToken));
       let cursor=null,listed=0;
+      const seen = new Set();
       do {
         const response=await call('my'+kind+'Registrations',{deviceKey:pagedKey,cursor});
         assert.equal(response.status,200);
         listed+=response.body.result.registrations.length;
+        for (const item of response.body.result.registrations) seen.add(item.fullName);
         cursor=response.body.result.nextCursor;
       } while(cursor);
       assert.equal(listed,105);
+      assert.equal(seen.size,105);
+      assert.ok(!seen.has('Paged participant 105'));
       console.log('PASS '+kind+': immediate pending/automatic seats, concurrent admission, duplicates, full, preverification decisions, seat release, privacy, legacy records, active cap, rate limit and pagination');
     } finally {
       const items=await rows();

@@ -2,9 +2,23 @@ import 'package:masjid_khalid_app/services/registration_privacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// Exercise a write failure using the release's locked preference-store double.
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:masjid_khalid_app/auth/auth_gate.dart';
 import 'package:masjid_khalid_app/services/course_notifications_service.dart';
 import 'package:masjid_khalid_app/widgets/registration_privacy_actions.dart';
+
+class _FailFirstKeyWrite extends InMemorySharedPreferencesStore {
+  _FailFirstKeyWrite() : super.withData({});
+  int writes = 0;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) {
+    if (++writes == 1) return Future.value(false);
+    return super.setValue(valueType, key, value);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -51,6 +65,28 @@ void main() {
     expect(page.entries, hasLength(1));
     expect(page.reference, 'abcdef012345');
   });
+
+  test(
+    'a failed key write can retry and survives a fresh preferences load',
+    () async {
+      final store = _FailFirstKeyWrite();
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = store;
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      final service = CourseNotificationsService.instance;
+      await expectLater(service.deviceKey(), throwsStateError);
+      expect(await service.existingDeviceKey(), isNull);
+      final keys = await Future.wait([
+        service.deviceKey(),
+        service.deviceKey(),
+      ]);
+      expect(keys.first, matches(RegExp(r'^[a-f0-9]{64}$')));
+      expect(keys.last, keys.first);
+      expect(store.writes, 2);
+      SharedPreferences.resetStatic();
+      expect(await service.existingDeviceKey(), keys.first);
+    },
+  );
 
   for (final action in ['erase', 'verify']) {
     testWidgets('$action requires staff identity confirmation', (tester) async {

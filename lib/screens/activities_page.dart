@@ -117,8 +117,13 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
       _notice('للاستفسار عن حالة التسجيل تواصل مع إدارة المسجد.');
       return;
     }
-    final deviceKey = await CourseNotificationsService.instance
-        .existingDeviceKey();
+    final String? deviceKey;
+    try {
+      deviceKey = await CourseNotificationsService.instance.existingDeviceKey();
+    } catch (_) {
+      _notice('تعذّرت قراءة بيانات التسجيل من هذا الجهاز. حاول مرة أخرى.');
+      return;
+    }
     if (!mounted) return;
     if (deviceKey == null) {
       _notice('لا توجد تسجيلات من هذا الجهاز');
@@ -126,7 +131,7 @@ class _ActivitiesPageState extends State<ActivitiesPage> {
     }
     await showDialog<void>(
       context: context,
-      builder: (_) => _MyActivityRegistrationsDialog(deviceKey: deviceKey),
+      builder: (_) => _MyActivityRegistrationsDialog(deviceKey: deviceKey!),
     );
   }
 
@@ -631,14 +636,14 @@ class _MyActivityRegistrationsDialogState
       child: FutureBuilder<RegistrationInbox>(
         future: _entries,
         builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Text(ActivitiesService.error(snapshot.error!));
-          }
-          if (!snapshot.hasData) {
+          if (snapshot.connectionState != ConnectionState.done) {
             return const SizedBox(
               height: 100,
               child: Center(child: CircularProgressIndicator()),
             );
+          }
+          if (snapshot.hasError) {
+            return Text(ActivitiesService.error(snapshot.error!));
           }
           final items = snapshot.data!.entries;
           if (items.isEmpty) {

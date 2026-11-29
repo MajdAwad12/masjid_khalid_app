@@ -141,7 +141,13 @@ class _CoursesPageState extends State<CoursesPage> {
       _notice('للاستفسار عن حالة التسجيل تواصل مع إدارة المسجد.');
       return;
     }
-    final key = await CourseNotificationsService.instance.existingDeviceKey();
+    final String? key;
+    try {
+      key = await CourseNotificationsService.instance.existingDeviceKey();
+    } catch (_) {
+      _notice('تعذّرت قراءة بيانات التسجيل من هذا الجهاز. حاول مرة أخرى.');
+      return;
+    }
     if (!mounted) return;
     if (key == null) {
       _notice('لم تسجل في أي دورة من هذا الجهاز بعد');
@@ -151,7 +157,7 @@ class _CoursesPageState extends State<CoursesPage> {
     await showDialog<void>(
       context: context,
       builder: (_) =>
-          _MyCourseRegistrationsDialog(deviceKey: key, fallbackTitles: titles),
+          _MyCourseRegistrationsDialog(deviceKey: key!, fallbackTitles: titles),
     );
   }
 
@@ -209,9 +215,7 @@ class _CoursesPageState extends State<CoursesPage> {
                   )
                 else
                   OutlinedButton.icon(
-                    onPressed: snapshot.hasData
-                        ? () => _showMyRegistrations(all)
-                        : null,
+                    onPressed: () => _showMyRegistrations(all),
                     icon: const Icon(Icons.assignment_outlined),
                     label: const Text('تسجيلاتي'),
                   ),
@@ -668,14 +672,14 @@ class _MyCourseRegistrationsDialogState
         child: FutureBuilder<RegistrationInbox>(
           future: _entries,
           builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Text(CoursesService.errorMessage(snapshot.error!));
-            }
-            if (!snapshot.hasData) {
+            if (snapshot.connectionState != ConnectionState.done) {
               return const Padding(
                 padding: EdgeInsets.all(20),
                 child: Center(child: CircularProgressIndicator()),
               );
+            }
+            if (snapshot.hasError) {
+              return Text(CoursesService.errorMessage(snapshot.error!));
             }
             final entries = snapshot.data!.entries;
             if (entries.isEmpty) {

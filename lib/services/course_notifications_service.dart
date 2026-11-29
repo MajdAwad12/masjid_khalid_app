@@ -33,7 +33,8 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
       CourseNotificationsService._();
 
   static const _deviceKeyPref = 'course_installation_key_v1';
-  Future<String>? _cachedKey;
+  Future<String>? _pendingKey;
+  bool _reloadKey = false;
   StreamSubscription<String>? _refreshSubscription;
   StreamSubscription<RemoteMessage>? _messageSubscription;
   Timer? _retryTimer;
@@ -42,10 +43,18 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
   bool _syncing = false;
   bool _syncRequestedAgain = false;
 
-  Future<String> deviceKey() => _cachedKey ??= _readOrCreateKey();
+  Future<String> deviceKey() => _pendingKey ??=
+      _readOrCreateKey().whenComplete(() => _pendingKey = null);
 
-  Future<String?> existingDeviceKey() async {
+  Future<String?> existingDeviceKey() => _pendingKey ?? _readStoredKey();
+
+  Future<String?> _readStoredKey() async {
     final prefs = await SharedPreferences.getInstance();
+    // SharedPreferences updates its memory cache even when a disk write fails.
+    if (_reloadKey) {
+      await prefs.reload();
+      _reloadKey = false;
+    }
     final existing = prefs.getString(_deviceKeyPref);
     if (existing == null || !RegExp(r'^[a-f0-9]{64}$').hasMatch(existing)) {
       return null;
@@ -54,16 +63,18 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
   }
 
   Future<String> _readOrCreateKey() async {
-    final prefs = await SharedPreferences.getInstance();
-    final existing = prefs.getString(_deviceKeyPref);
-    if (existing != null && RegExp(r'^[a-f0-9]{64}$').hasMatch(existing)) {
-      return existing;
-    }
+    final existing = await _readStoredKey();
+    if (existing != null) return existing;
     final random = Random.secure();
     final key = List<int>.generate(32, (_) => random.nextInt(256))
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
-    await prefs.setString(_deviceKeyPref, key);
+    final prefs = await SharedPreferences.getInstance();
+    _reloadKey = true;
+    if (!await prefs.setString(_deviceKeyPref, key)) {
+      throw StateError('Could not persist the registration installation key.');
+    }
+    _reloadKey = false;
     // The user may have registered after an initial APNs delay. Recover the
     // decision delivery destination without requiring a second registration.
     _scheduleRetry();
@@ -99,8 +110,17 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
     }
   }
 
+  Future<String?> _keyForTokenSync() async {
+    try {
+      return await existingDeviceKey();
+    } catch (_) {
+      _scheduleRetry();
+      return null;
+    }
+  }
+
   Future<void> _syncIfRegistered(String token) async {
-    final key = await existingDeviceKey();
+    final key = await _keyForTokenSync();
     if (key == null) return;
     await _synchronize(key, token);
   }
@@ -110,7 +130,7 @@ class CourseNotificationsService with widgets.WidgetsBindingObserver {
       _syncRequestedAgain = true;
       return;
     }
-    final key = await existingDeviceKey();
+    final key = await _keyForTokenSync();
     if (key == null) return;
     final token = await _safeCurrentToken();
     if (token == null) {
