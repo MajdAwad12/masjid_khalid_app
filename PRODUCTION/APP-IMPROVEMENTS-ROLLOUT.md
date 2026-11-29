@@ -157,8 +157,10 @@ Check the notice at [the public privacy page](https://masjid-khalid-legal.web.ap
 1. **iOS** — In Codemagic, select the reviewed `main` commit and manually run `ios-shorebird-notification-patch`. This uses the existing Apple signing integration, original store defines, Xcode 26.6 and Shorebird 1.6.149. It runs the following command on macOS after preparing the signing profile and store config.
 
    ```sh
-   shorebird patch ios --release-version=1.0.0+4 --track=staging --dart-define-from-file=store-config.json --export-options-plist="$HOME/export_options.plist"
+   shorebird patch ios --release-version=1.0.0+4 --build-name=1.0.0 --build-number=4 --track=staging --dart-define-from-file=store-config.json --export-options-plist="$HOME/export_options.plist"
    ```
+
+   The workflow sets the disposable iOS checkout's manifest to the target before restoring packages. It checks the generated Xcode version settings, the release's Flutter revision, Xcode build `17F113`, iPhoneOS SDK build `23F81a`, and the release commit's iOS tree and package lock. Shorebird checks compiled native compatibility during staging. The original archive contains no native dependency lockfiles. On a further native failure, compare the retained `Runner.const.txt` with `xcrun otool -arch arm64 -s __TEXT __const` on the original archive's Runner. The build 3 failure changed the Xcode-generated Runner version string and numeric version constant.
 
 2. **Android** — On the original Android release machine, use the reviewed commit, original upload signing configuration and the same `store-config.json` as the Play AAB. In PowerShell run the installed release CLI.
 

@@ -177,22 +177,46 @@ workflows:
         - shorebird
         - ios_store
     scripts:
-      - name: Apply signing and restore the release inputs
+      - name: Verify the iOS base and stage the Shorebird patch
         script: |
           set -euo pipefail
           : "${SHOREBIRD_TOKEN:?Configure the shorebird environment group}"
-          xcode-project use-profiles --custom-export-options='{"destination":"export","manageAppVersionAndBuildNumber":false}'
-          python3 scripts/ios_release.py prepare 4 "$CM_BUILD_DIR/store-config.json"
-          flutter pub get --enforce-lockfile
-      - name: Stage the Shorebird patch
-        script: |
-          set -euo pipefail
+          target='1.0.0+4'
+          build_number="${target#*+}"
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           git clone --quiet --depth 1 --branch v1.6.149 https://github.com/shorebirdtech/shorebird.git "$work/shorebird"
-          "$work/shorebird/bin/shorebird" patch ios --release-version=1.0.0+4 --track=staging \
-            --dart-define-from-file="$CM_BUILD_DIR/store-config.json" \
-            --export-options-plist="$HOME/export_options.plist"
+          sb="$work/shorebird/bin/shorebird"
+          "$sb" releases info --release-version="$target" --json > "$work/release.json"
+          python3 scripts/ios_patch.py prepare "$target" "$work/release.json"
+          rm -f ios/Flutter/Generated.xcconfig
+          flutter pub get --enforce-lockfile
+          xcode-project use-profiles --custom-export-options='{"destination":"export","manageAppVersionAndBuildNumber":false}'
+          version="$(python3 scripts/ios_release.py prepare "$build_number" "$work/store-config.json")"
+          unset IOS_STORE_CONFIG_JSON
+          test "$version+$build_number" = "$target"
+          flags=(--build-name="$version" --build-number="$build_number" --dart-define-from-file="$work/store-config.json")
+          # On macOS, pub get generates these settings from the checkout manifest.
+          grep -Fx "FLUTTER_BUILD_NAME=$version" ios/Flutter/Generated.xcconfig
+          grep -Fx "FLUTTER_BUILD_NUMBER=$build_number" ios/Flutter/Generated.xcconfig
+          patch_status=0
+          "$sb" patch ios --release-version="$target" --track=staging "${flags[@]}" \
+            --export-options-plist="$HOME/export_options.plist" || patch_status=$?
+          app=build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app
+          if [[ "$patch_status" != 0 ]]; then
+            if [[ -f "$app/Runner" ]]; then
+              mkdir -p build/ios/patch-diagnostics
+              cp "$app/Info.plist" build/ios/patch-diagnostics/
+              xcrun otool -arch arm64 -s __TEXT __const "$app/Runner" > build/ios/patch-diagnostics/Runner.const.txt
+              xcrun dwarfdump --uuid "$app/Runner" > build/ios/patch-diagnostics/Runner.uuid.txt
+            fi
+            exit "$patch_status"
+          fi
+          python3 scripts/ios_patch.py check-archive "$target" "$app/Info.plist"
+    artifacts:
+      - build/ios/patch-diagnostics/*
+      - ios/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved
+      - ios/Podfile.lock
 
   ios-upload-existing-build-3:
     name: Upload signed iOS 1.0.0 (3) to App Store Connect
