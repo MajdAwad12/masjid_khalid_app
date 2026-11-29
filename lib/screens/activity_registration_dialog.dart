@@ -130,15 +130,6 @@ class _ActivityRegistrationDialogState
                       : 'أدخل رقم هاتف صحيحًا';
                 },
               ),
-              const SizedBox(height: 8),
-              Text(
-                'تُستخدم البيانات لإدارة التسجيل فقط، وسنطلب الإذن '
-                'قبل إرسال الإشعارات.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
             ],
           ),
         ),

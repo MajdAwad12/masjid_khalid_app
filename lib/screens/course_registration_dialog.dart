@@ -131,15 +131,6 @@ class _CourseRegistrationDialogState extends State<CourseRegistrationDialog> {
                         : 'أدخل رقم هاتف صحيحًا';
                   },
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'ستستخدم بياناتك للتسجيل وإدارة الطلب فقط. '
-                  'وسيطلب التطبيق إذنك لإرسال الإشعارات.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
               ],
             ),
           ),

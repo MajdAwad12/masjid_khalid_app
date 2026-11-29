@@ -4,6 +4,8 @@ import 'package:firebase_core/firebase_core.dart';
 // Use the test host API bundled with the release's locked Firebase plugin.
 // ignore: depend_on_referenced_packages
 import 'package:firebase_core_platform_interface/test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:firebase_messaging_platform_interface/firebase_messaging_platform_interface.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:masjid_khalid_app/screens/activities_page.dart';
@@ -122,17 +124,25 @@ void main() {
           );
           expect(spinner, findsOneWidget);
           expect(Directionality.of(tester.element(dialog)), TextDirection.rtl);
-          Future<void> refresh() async {
+          expect(find.byTooltip('تحديث الحالات'), findsNothing);
+          void pushDecision() => FirebaseMessagingPlatform.onMessage.add(
+            const RemoteMessage(data: {'type': 'registration_update'}),
+          );
+          Future<void> refresh({bool push = false}) async {
+            final before = requests.length;
             response = Completer<List<Object?>>();
-            await tester.tap(find.byTooltip('تحديث الحالات'));
-            await tester.pump();
-            expect(spinner, findsOneWidget);
-            expect(find.text('اسم المسجل: زيد'), findsNothing);
+            if (push) pushDecision();
+            await tester.pump(push ? Duration.zero : const Duration(seconds: 30));
+            expect(requests, hasLength(before + 1));
+            expect(spinner, findsNothing);
           }
 
           for (final (status, removed, label) in [
             ('pending', false, 'بانتظار موافقة المسؤول'),
-            ('accepted', false, 'تم قبول الطلب'),
+            if (platform == TargetPlatform.iOS)
+              ('accepted', false, 'تم قبول الطلب')
+            else
+              ('rejected', false, 'تم رفض الطلب'),
             ('rejected', false, 'تم رفض الطلب'),
             ('accepted', false, 'تم قبول الطلب'),
             ('withdrawn', false, 'تم الانسحاب'),
@@ -157,7 +167,7 @@ void main() {
             expect(find.text('اسم المسجل: زيد'), findsOneWidget);
             expect(find.textContaining('مرجع'), findsNothing);
             expect(find.text(label), findsOneWidget);
-            await refresh();
+            await refresh(push: status == 'pending');
           }
           response.complete([
             'unavailable',
@@ -176,6 +186,22 @@ void main() {
             findsOneWidget,
           );
           expect(requests, hasLength(9));
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+          pushDecision();
+          await tester.pump(const Duration(minutes: 2));
+          expect(requests, hasLength(9));
+          response = Completer<List<Object?>>();
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await tester.pump();
+          expect(requests, hasLength(10));
+          await tester.pump(const Duration(minutes: 1));
+          expect(requests, hasLength(10));
+          await tester.tap(find.text('إغلاق'));
+          await tester.pumpAndSettle();
+          response.complete([{'registrations': []}]);
+          pushDecision();
+          await tester.pump(const Duration(minutes: 2));
+          expect(requests, hasLength(10));
           for (final request in requests) {
             expect(
               request['functionName'],

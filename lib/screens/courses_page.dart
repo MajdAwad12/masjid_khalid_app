@@ -1,5 +1,5 @@
 import '../services/backend_release.dart';
-import '../services/registration_privacy.dart';
+import '../widgets/registration_inbox_builder.dart';
 
 import 'dart:async';
 
@@ -614,9 +614,7 @@ class _CourseAdminAction extends StatelessWidget {
 }
 
 /// Each person registered from this installation has an independent status.
-/// Reopening or refreshing fetches the CURRENT decision from Cloud Functions;
-/// nothing is trusted from a local admin or client cache.
-class _MyCourseRegistrationsDialog extends StatefulWidget {
+class _MyCourseRegistrationsDialog extends StatelessWidget {
   final String deviceKey;
   final Map<String, String> fallbackTitles;
 
@@ -626,49 +624,17 @@ class _MyCourseRegistrationsDialog extends StatefulWidget {
   });
 
   @override
-  State<_MyCourseRegistrationsDialog> createState() =>
-      _MyCourseRegistrationsDialogState();
-}
-
-class _MyCourseRegistrationsDialogState
-    extends State<_MyCourseRegistrationsDialog> {
-  late Future<RegistrationInbox> _entries;
-
-  @override
-  void initState() {
-    super.initState();
-    _entries = CoursesService.myRegistrations(widget.deviceKey);
-  }
-
-  void _refresh() {
-    setState(() {
-      _entries = CoursesService.myRegistrations(widget.deviceKey);
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(child: Text('تسجيلاتي')),
-              IconButton(
-                onPressed: _refresh,
-                icon: const Icon(Icons.refresh),
-                tooltip: 'تحديث الحالات',
-              ),
-            ],
-          ),
-        ],
+      title: const Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Text('تسجيلاتي'),
       ),
       content: SizedBox(
         width: 480,
-        child: FutureBuilder<RegistrationInbox>(
-          future: _entries,
+        child: RegistrationInboxBuilder(
+          load: () => CoursesService.myRegistrations(deviceKey),
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
               return const Padding(
@@ -695,7 +661,7 @@ class _MyCourseRegistrationsDialogState
                       .trim();
                   final title = courseTitle.isNotEmpty
                       ? courseTitle
-                      : (widget.fallbackTitles[entry['courseId']] ??
+                      : (fallbackTitles[entry['courseId']] ??
                             'دورة لم تعد متاحة');
                   final person = (entry['fullName'] ?? '').toString().trim();
                   final status = entry['status'];

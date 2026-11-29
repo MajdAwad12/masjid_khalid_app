@@ -708,22 +708,14 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
       final sent = result.data['sent'] as int;
       final unsuccessful = result.data['unsuccessful'] as int;
       if (!mounted) return;
-      _showError(
-        unsuccessful > 0
-            ? 'أُرسل التذكير إلى $sent جهاز. تعذّر تأكيد الإرسال إلى $unsuccessful جهاز.'
-            : sent == 0
-            ? 'لا توجد أجهزة مؤهلة لاستلام التذكير.'
-            : 'تم إرسال التذكير إلى $sent جهاز.',
-      );
+      if (sent == 0 && unsuccessful > 0) {
+        _reminderError = 'تعذّر إرسال التذكير. يرجى المحاولة مرة أخرى.';
+        return;
+      }
+      _showError('تم إرسال التذكير بنجاح.');
       Navigator.of(context).pop();
-    } on FirebaseFunctionsException catch (error) {
-      _reminderError = error.details == 'privacy'
-          ? 'احذف معلومات الاتصال الخاصة من نص التذكير.'
-          : error.code == 'permission-denied' || error.code == 'unauthenticated'
-          ? 'إرسال التذكيرات متاح للمسؤولين فقط.'
-          : 'تعذّر تأكيد الإرسال. أعد المحاولة بنفس النص لاستكماله.';
     } catch (_) {
-      _reminderError = 'تعذّر تأكيد الإرسال. أعد المحاولة بنفس النص لاستكماله.';
+      _reminderError = 'تعذّر إرسال التذكير. يرجى المحاولة مرة أخرى.';
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }

@@ -99,16 +99,43 @@ void main() {
     ]);
     await tester.pumpAndSettle();
     expect(field, findsOneWidget);
-    expect(find.textContaining('تعذّر تأكيد الإرسال'), findsOneWidget);
+    const failure = 'تعذّر إرسال التذكير. يرجى المحاولة مرة أخرى.';
+    expect(find.text(failure), findsOneWidget);
     response = Completer();
     await tester.tap(send);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(requests, [requests.first, requests.first]);
     response.complete([
-      {'sent': 2, 'unsuccessful': 0},
+      {'sent': 0, 'unsuccessful': 2},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text(failure), findsOneWidget);
+    response = Completer();
+    await tester.tap(send);
+    await tester.pump();
+    response.complete([
+      {'sent': 2, 'unsuccessful': 1},
     ]);
     await tester.pumpAndSettle();
     expect(find.byType(AnnouncementEditorDialog), findsNothing);
+    expect(find.text('تم إرسال التذكير بنجاح.'), findsOneWidget);
+    expect(find.textContaining('جهاز'), findsNothing);
+    // A processed broadcast with no eligible recipients also succeeds.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('فتح'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('تذكير'));
+    await tester.pumpAndSettle();
+    await tester.enterText(field, text);
+    response = Completer();
+    await tester.tap(send);
+    await tester.pump();
+    response.complete([{'sent': 0, 'unsuccessful': 0}]);
+    await tester.pumpAndSettle();
+    expect(find.byType(AnnouncementEditorDialog), findsNothing);
+    expect(find.text('تم إرسال التذكير بنجاح.'), findsOneWidget);
+    expect(find.textContaining('جهاز'), findsNothing);
   }, skip: !upgradedFirebaseBackend);
 }

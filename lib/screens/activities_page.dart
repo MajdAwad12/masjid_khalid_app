@@ -1,5 +1,5 @@
 import '../services/backend_release.dart';
-import '../services/registration_privacy.dart';
+import '../widgets/registration_inbox_builder.dart';
 
 import 'dart:async';
 
@@ -590,49 +590,20 @@ class _ActivityAdminAction extends StatelessWidget {
   }
 }
 
-class _MyActivityRegistrationsDialog extends StatefulWidget {
+class _MyActivityRegistrationsDialog extends StatelessWidget {
   final String deviceKey;
   const _MyActivityRegistrationsDialog({required this.deviceKey});
-  @override
-  State<_MyActivityRegistrationsDialog> createState() =>
-      _MyActivityRegistrationsDialogState();
-}
-
-class _MyActivityRegistrationsDialogState
-    extends State<_MyActivityRegistrationsDialog> {
-  late Future<RegistrationInbox> _entries;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  void _refresh() {
-    _entries = ActivitiesService.myRegistrations(widget.deviceKey);
-  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const Expanded(child: Text('📋 تسجيلاتي')),
-            IconButton(
-              onPressed: () => setState(_refresh),
-              tooltip: 'تحديث الحالات',
-              icon: const Icon(Icons.refresh_outlined),
-            ),
-          ],
-        ),
-      ],
+    title: const Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Text('📋 تسجيلاتي'),
     ),
     content: SizedBox(
       width: 490,
-      child: FutureBuilder<RegistrationInbox>(
-        future: _entries,
+      child: RegistrationInboxBuilder(
+        load: () => ActivitiesService.myRegistrations(deviceKey),
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const SizedBox(
