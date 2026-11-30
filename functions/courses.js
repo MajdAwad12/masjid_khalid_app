@@ -9,6 +9,8 @@ const crypto = require("node:crypto");
 const {onCall, HttpsError} = require("firebase-functions/v2/https");
 const {onDocumentDeleted} = require("firebase-functions/v2/firestore");
 const {getStorage} = require("firebase-admin/storage");
+const {planHide, retireImages, canCancelHide, markDetached} =
+    require("./course_image_visibility");
 const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, inboxPage, inboxKeyHash, syncPage,
@@ -178,6 +180,12 @@ function parseCourse(data) {
   };
 }
 
+async function requireImage(path) {
+  if (!(await getStorage().bucket().file(path).exists())[0]) {
+    throw new HttpsError("failed-precondition", "Image not found.");
+  }
+}
+
 /** Bind all course Cloud Functions to the existing admin checker and DB. */
 function makeCourseFunctions({db, requireAdmin}) {
   return {
@@ -246,10 +254,6 @@ function makeCourseFunctions({db, requireAdmin}) {
                 (imagePath !== "" && !owned.test(imagePath))) {
               throw new HttpsError("invalid-argument", "Invalid course image.");
             }
-            if (imagePath && !(await getStorage().bucket().file(imagePath)
-                .exists())[0]) {
-              throw new HttpsError("failed-precondition", "Image not found.");
-            }
             validated.imagePath = imagePath;
           }
           if (createWithImage && (!imagePath || expectedImagePath !== "")) {
@@ -257,7 +261,10 @@ function makeCourseFunctions({db, requireAdmin}) {
           }
           const ref = courseId ? db.collection("courses").doc(courseId) :
             db.collection("courses").doc();
-          await db.runTransaction(async (tx) => {
+          const fence = db.collection("security_deleted_courses").doc(ref.id);
+          const receipt = hash(JSON.stringify([adminUid, expectedImagePath,
+            validated]));
+          const save = async (tx, reservation) => {
             const snap = await tx.get(ref);
             // Only the original editor may replay an acknowledged creation.
             if (createWithImage && snap.exists && (snap.get("createdBy") !==
@@ -265,20 +272,100 @@ function makeCourseFunctions({db, requireAdmin}) {
               throw new HttpsError("already-exists", "Course ID already used.");
             }
             if (courseId && !snap.exists && (!createWithImage ||
-                (await tx.get(db.collection("security_deleted_courses")
-                    .doc(courseId))).exists)) {
+                (await tx.get(fence)).exists)) {
               throw new HttpsError("not-found", "Course not found.");
             }
             if (snap.exists) {
               const currentImage = snap.get("imagePath") || "";
+              const completed = snap.get("isVisible") === false &&
+                snap.get("imageHideReceipt") === receipt;
+              const pending = typeof snap.get("imageHidePending") === "string";
+              if (completed && imagePath !== undefined) return;
+              if (reservation && !pending) {
+                if (completed && currentImage === reservation.target) return;
+                throw new HttpsError("aborted", "Course hide was superseded.");
+              }
+              const fields = {...validated};
               if (imagePath !== undefined && currentImage !== imagePath &&
                   currentImage !== expectedImagePath) {
                 throw new HttpsError("aborted", "Course image changed.");
               }
-              await checkCapacityChange(tx, snap, validated.capacity);
-              tx.update(ref, {...validated, updatedBy: adminUid,
+              if (pending) {
+                const job = (await tx.get(fence)).data();
+                if (!job?.nonce) {
+                  throw new HttpsError("internal", "Missing image checkpoint.");
+                }
+                if (reservation && job.nonce !== reservation.nonce) {
+                  throw new HttpsError("aborted", "Course hide superseded.");
+                }
+                const conflicts = validated.isVisible !== false ||
+                  (imagePath ?? currentImage) !== job.selected;
+                if (conflicts && await canCancelHide(getStorage().bucket(),
+                    job)) {
+                  tx.delete(fence);
+                  tx.update(ref, {imageHidePending: FieldValue.delete()});
+                  return {cancelled: true};
+                }
+                // Once retirement starts, a competing edit can finish the
+                // original save, but must reload before applying its changes.
+                const edits = conflicts ? job.edits : validated;
+                const finishReceipt = conflicts ? job.receipt : receipt;
+                let rejected;
+                try {
+                  await checkCapacityChange(tx, snap, edits.capacity);
+                } catch (error) {
+                  if (error.code !== "failed-precondition") throw error;
+                  if (await canCancelHide(getStorage().bucket(), job)) {
+                    tx.delete(fence);
+                    tx.update(ref, {imageHidePending: FieldValue.delete()});
+                    return {error};
+                  }
+                  // Seats changed after an interrupted Storage operation.
+                  // Finish privacy retirement and preserve all form fields.
+                  rejected = error;
+                }
+                await retireImages(getStorage().bucket(), ref.id, job);
+                tx.update(ref, {...(rejected ? {} : edits), isVisible: false,
+                  imagePath: job.target, imageHidePending: FieldValue.delete(),
+                  imageHideReceipt: rejected ? FieldValue.delete() :
+                    finishReceipt,
+                  updatedBy: conflicts ? job.adminUid : adminUid,
+                  updatedAt: FieldValue.serverTimestamp()});
+                tx.delete(fence);
+                if (rejected) return {error: rejected};
+                if (conflicts) {
+                  return {error: new HttpsError("aborted",
+                      "The earlier hide completed. Reload the course.")};
+                }
+                return;
+              } else if (snap.get("isVisible") !== false &&
+                  validated.isVisible === false) {
+                const job = await planHide(getStorage().bucket(), ref.id,
+                    currentImage, imagePath ?? currentImage);
+                if (job.sources.length) {
+                  tx.create(fence, {...job, edits: validated, adminUid,
+                    receipt});
+                  tx.update(ref, {imageHidePending: job.selected});
+                  return job;
+                }
+                await checkCapacityChange(tx, snap, validated.capacity);
+              } else {
+                if (imagePath) await requireImage(imagePath);
+                await checkCapacityChange(tx, snap, validated.capacity);
+                if (snap.get("isVisible") !== false && currentImage &&
+                    imagePath !== undefined && imagePath !== currentImage) {
+                  await markDetached(getStorage().bucket(), ref.id,
+                      currentImage);
+                }
+                if (snap.get("imageHideReceipt") &&
+                    (validated.isVisible === true || imagePath !== undefined)) {
+                  fields.imageHideReceipt = FieldValue.delete();
+                }
+              }
+              tx.update(ref, {...fields, updatedBy: adminUid,
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
+              if (imagePath) await requireImage(imagePath);
               tx.create(ref, {...validated, registrationNameVersion: 1,
                 isFull: false,
                 isVisible: validated.isVisible ?? true,
@@ -286,7 +373,16 @@ function makeCourseFunctions({db, requireAdmin}) {
                 updatedAt: FieldValue.serverTimestamp(),
                 createdBy: adminUid, updatedBy: adminUid});
             }
-          });
+          };
+          let next = await db.runTransaction((tx) => save(tx));
+          if (next?.cancelled) next = await db.runTransaction((tx) => save(tx));
+          if (next?.cancelled) {
+            throw new HttpsError("aborted", "Concurrent course image edits.");
+          }
+          if (next && !next.error) {
+            next = await db.runTransaction((tx) => save(tx, next));
+          }
+          if (next?.error) throw next.error;
           return {courseId: ref.id,
             ...(imagePath === undefined ? {} : {imagePath})};
         }),

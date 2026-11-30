@@ -57,14 +57,22 @@ service firebase.storage {
           firestore.get(course()).data.get('imagePath', '') ==
             'courses/' + courseId + '/images/' + fileName;
       }
+      function canCleanUp() {
+        let pending = firestore.get(course()).data.get('imageHidePending', null);
+        return pending == null ||
+          (pending != 'courses/' + courseId + '/images/' + fileName &&
+           !resource.metadata.keys().hasAny(['courseImageRotation']));
+      }
       allow get: if (isAttached() && firestore.get(course()).data.isVisible == true) || isAdmin();
       allow create: if isAdmin()
         && courseId.matches('[a-zA-Z0-9]{10,40}')
         && fileName.matches('[a-f0-9]{32}[.](jpg|png|webp)')
+        && !request.resource.metadata.keys().hasAny(['detachedCourseGeneration', 'courseImageRotation'])
         && !firestore.exists(/databases/(default)/documents/security_deleted_courses/$(courseId))
         && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
-      allow delete: if isAdmin() && !isAttached();
+      allow delete: if isAdmin() && (!firestore.exists(course()) ||
+        (!isAttached() && canCleanUp()));
     }
 
     match /homework/{homeworkId}/images/{fileName} {

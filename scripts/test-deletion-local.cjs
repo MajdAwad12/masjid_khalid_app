@@ -93,8 +93,8 @@ function loadModule(filename, fakeStorage) {
       return {recoverDecisionCreates: () => () => {}, recoverDecisionUpdates: () => () => {},
         removalWorker: () => () => {}};
     }
-    if (id === "./deletion_cleanup") {
-      return require(path.join(__dirname, "..", "functions", "deletion_cleanup.js"));
+    if (id === "./deletion_cleanup" || id === "./course_image_visibility") {
+      return require(path.join(__dirname, "..", "functions", id));
     }
     if (functions[id]) return functions[id];
     return require(id);
