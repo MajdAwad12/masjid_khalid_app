@@ -274,7 +274,7 @@ void main() {
           of: find.byType(Card),
           matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
         );
-        expect(cardButtons, findsNWidgets(2));
+        expect(cardButtons, findsNWidgets(3));
         final accept = find.widgetWithText(OutlinedButton, 'قبول');
         final reject = find.widgetWithText(OutlinedButton, 'رفض');
         expect(tester.getCenter(accept).dy, tester.getCenter(reject).dy);
@@ -314,6 +314,20 @@ void main() {
         expect(tester.takeException(), isNull);
       }
       if (upgradedFirebaseBackend) {
+        await row('pending');
+        final remove = find.byTooltip('حذف');
+        final before = decisions.length;
+        await tester.tap(remove);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('إلغاء'));
+        await tester.pumpAndSettle();
+        expect(decisions, hasLength(before));
+        await tester.tap(remove);
+        await tester.pumpAndSettle();
+        expect(find.text('حذف التسجيل'), findsOneWidget);
+        await tester.tap(find.text('تأكيد'));
+        await tester.pumpAndSettle();
+        expect(decisions.last, ['legacy','remove','pending']);
         await tester.tap(add);
         await tester.pumpAndSettle();
         await tester.tap(find.text('إضافة'));

@@ -11,7 +11,7 @@ const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, inboxPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
-  recoverDecisionCreates} =
+  recoverDecisionCreates, removalWorker} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
   installationAllowance, checkCapacityChange} =
@@ -24,8 +24,9 @@ const requireId = (v) => {
   }
   return v;
 };
-const requireRegId = (v) => {
-  if (typeof v !== "string" || !/^[a-f0-9]{64}$/.test(v)) {
+const requireRegId = (v, decision) => {
+  const legacy = decision === "remove" && /^[a-zA-Z0-9]{20}$/.test(v);
+  if (typeof v !== "string" || (!/^[a-f0-9]{64}$/.test(v) && !legacy)) {
     throw new HttpsError("invalid-argument", "Invalid registration ID.");
   }
   return v;
@@ -143,6 +144,7 @@ function makeActivityFunctions({db, requireAdmin}) {
   const retired = db.collection("security_deleted_activities");
   const registrations = db.collection("activity_registrations");
   return {
+    notifyActivityParticipantRemoval: removalWorker(db, "activity"),
     notifyAutomaticActivityDecision: recoverDecisionCreates(db,
         "activity_registrations"),
     recoverActivityDecisionDelivery: recoverDecisionUpdates(db,
@@ -164,6 +166,7 @@ function makeActivityFunctions({db, requireAdmin}) {
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
               tx.create(ref, {...item, registrationNameVersion: 1,
+                isFull: false,
                 createdBy: uid,
                 createdAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp()});
@@ -281,8 +284,8 @@ function makeActivityFunctions({db, requireAdmin}) {
       maxInstances: 10}, async (req) => {
       const uid = await requireAdmin(req);
       const id = requireId(req.data?.activityId);
-      const regId = requireRegId(req.data?.registrationId);
       const status = req.data?.decision;
+      const regId = requireRegId(req.data?.registrationId, status);
       if (!["accepted", "rejected", "remove"].includes(status)) {
         throw new HttpsError("invalid-argument", "Invalid decision.");
       }
@@ -290,6 +293,9 @@ function makeActivityFunctions({db, requireAdmin}) {
       const regRef = registrations.doc(regId);
       const result = await db.runTransaction(async (tx) => {
         const [act, reg] = await Promise.all([tx.get(actRef), tx.get(regRef)]);
+        if (act.exists && !reg.exists && status === "remove") {
+          return {changed: false};
+        }
         if (!act.exists || !reg.exists || reg.get("activityId") !== id) {
           throw new HttpsError("not-found", "Registration not found.");
         }
@@ -297,7 +303,8 @@ function makeActivityFunctions({db, requireAdmin}) {
             status, uid, req.data?.expectedStatus);
         return {changed};
       });
-      const notified = result.changed && await deliverDecision(db, regRef);
+      const notified = result.changed && status !== "remove" &&
+        await deliverDecision(db, regRef);
       return {changed: result.changed, notified};
     }),
     myActivityRegistrations: onCall({region: "us-central1", maxInstances: 10},
@@ -316,7 +323,8 @@ function makeActivityFunctions({db, requireAdmin}) {
             // Earlier secure clients need this flag to display these rows.
             needsLegacyVerification: false,
             nextCursor: snapshot.nextCursor,
-            registrations: snapshot.docs.map((doc) => ({
+            registrations: snapshot.docs.filter((doc) =>
+              titles.has(doc.get("activityId"))).map((doc) => ({
               installationAccess: true,
               activityId: doc.get("activityId"),
               activityTitle: titles.get(doc.get("activityId")) ||

@@ -101,7 +101,7 @@ async function run() {
     await handlers.notifyHiddenAnnouncement.run(event);
     assert.equal(messages.length, start + 1);
     assert.deepEqual(messages[start].notification, {
-      title:'إعلان جديد من المسجد:',body:reviewed ? data.title : 'تنويه من إدارة المسجد.',
+      title:'إعلان جديد من المسجد:',body:reviewed ? data.title : 'افتح التطبيق للاطلاع على التفاصيل.',
     });
     assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
     await move(false);
@@ -174,6 +174,7 @@ async function run() {
     assert.deepEqual(Object.keys(recipient.data()).sort(),['attempts','started','state']);
   }
   console.log('PASS reminder authorization, validation, exact payload, exclusion, retry and replay; content lists unchanged and receipts contain no text');
+  await require('./test-registration-privacy-local.cjs').testRemovalDelivery({db,handlers,staff,messages});
 }
 run().catch(err => { console.error(err); process.exitCode = 1; })
   .finally(() => fx('firebase-admin/app').deleteApp(fx('firebase-admin/app').getApp()));

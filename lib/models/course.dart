@@ -12,6 +12,7 @@ class Course {
   final int acceptedCount;
   final int pendingCount;
   final int rejectedCount;
+  final bool publicFull;
   final bool isOpen;
   final bool isVisible;
   final String registrationMode;
@@ -27,6 +28,7 @@ class Course {
     required this.acceptedCount,
     required this.pendingCount,
     required this.rejectedCount,
+    this.publicFull = false,
     required this.isOpen,
     required this.isVisible,
     required this.registrationMode,
@@ -52,6 +54,7 @@ class Course {
       acceptedCount: (counts?['acceptedCount'] as num?)?.toInt() ?? 0,
       pendingCount: (counts?['pendingCount'] as num?)?.toInt() ?? 0,
       rejectedCount: (counts?['rejectedCount'] as num?)?.toInt() ?? 0,
+      publicFull: map['isFull'] == true,
       isOpen: map['isOpen'] == true,
       isVisible: map['isVisible'] != false,
       registrationMode: (map['registrationMode'] ?? 'approval').toString(),
@@ -59,7 +62,7 @@ class Course {
   }
 
   int get occupied => acceptedCount + pendingCount;
-  bool get isFull => capacity != null && occupied >= capacity!;
+  bool get isFull => capacity != null && (publicFull || occupied >= capacity!);
   int? get remaining {
     if (capacity == null) return null;
     final left = capacity! - occupied;

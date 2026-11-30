@@ -90,7 +90,8 @@ function loadModule(filename, fakeStorage) {
     }
     if (id === "./registration_privacy") {
       // Individual records are exercised by the emulator suite.
-      return {recoverDecisionCreates: () => () => {}, recoverDecisionUpdates: () => () => {}};
+      return {recoverDecisionCreates: () => () => {}, recoverDecisionUpdates: () => () => {},
+        removalWorker: () => () => {}};
     }
     if (id === "./deletion_cleanup") {
       return require(path.join(__dirname, "..", "functions", "deletion_cleanup.js"));

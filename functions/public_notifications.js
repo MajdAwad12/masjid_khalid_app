@@ -54,7 +54,7 @@ function publicNotificationBody(title, reviewedTitle, hiddenNotice,
   const comparable = title.normalize("NFKC").replace(/\p{Cf}/gu, "");
   if (reviewedTitle !== title || title.length > 240 ||
       contact.test(comparable)) {
-    return hiddenNotice ? "تنويه من إدارة المسجد." :
+    return hiddenNotice && !exactTitle ? "تنويه من إدارة المسجد." :
       "افتح التطبيق للاطلاع على التفاصيل.";
   }
   return exactTitle ? title : title.replace(/\s+/gu, " ");

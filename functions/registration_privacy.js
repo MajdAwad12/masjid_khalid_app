@@ -2,12 +2,13 @@
 /* eslint-disable require-jsdoc */
 const crypto = require("node:crypto");
 const {HttpsError} = require("firebase-functions/v2/https");
-const {onDocumentCreated, onDocumentUpdated} =
+const {onDocumentCreated, onDocumentDeleted, onDocumentUpdated} =
     require("firebase-functions/v2/firestore");
 const {FieldPath, FieldValue} = require("firebase-admin/firestore");
 const {getMessaging} = require("firebase-admin/messaging");
 
-const {changeSeats} = require("./registration_capacity");
+const {changeSeats, countsRef, blockedNameRef} =
+    require("./registration_capacity");
 const counted = ["pending", "accepted", "rejected"];
 const finalStates = ["accepted", "rejected", "withdrawn"];
 const pageSize = 50;
@@ -29,6 +30,11 @@ function canNotify(doc) {
 }
 
 function registrationNotification(doc) {
+  if (doc.ref.parent.id === "removals") {
+    const program = {course: "الدورة", trip: "الرحلة", activity: "النشاط"};
+    return {title: "تحديث بشأن التسجيل",
+      body: "لقد تم إخراجك من " + program[doc.get("programKind")] + "."};
+  }
   const status = doc.get("status");
   if (status === "accepted" || status === "rejected") {
     const program = {
@@ -158,12 +164,69 @@ function workerOptions(collection) {
 
 function recoverDecisionUpdates(db, collection) {
   return onDocumentUpdated(workerOptions(collection),
-      (event) => recover(db, event.data?.after));
+      async (event) => {
+        const before = event.data?.before;
+        const after = event.data?.after;
+        // An operator may record a withdrawal directly, outside the app's
+        // decision transaction. Recount current rows so replay is harmless.
+        const inactive = ["withdrawn", "cancelled", "canceled"];
+        if (before && counted.includes(before.get("status")) && after &&
+            inactive.includes(after.get("status"))) {
+          const course = collection === "course_registrations";
+          const id = after.get(course ? "courseId" : "activityId");
+          const parent = db.collection(course ? "courses" : "activities")
+              .doc(id);
+          await db.runTransaction(async (tx) => {
+            const program = await tx.get(parent);
+            if (program.exists) {
+              await changeSeats(tx, program, null, null, {recount: true});
+            }
+          });
+        }
+        return recover(db, after);
+      });
 }
 
 function recoverDecisionCreates(db, collection) {
   return onDocumentCreated(workerOptions(collection),
       (event) => recover(db, event.data));
+}
+
+function removalWorker(db, kind) {
+  return onDocumentDeleted(workerOptions(kind + "_registrations"),
+      async (event) => {
+        const row = event.data;
+        const id = row.get(kind + "Id");
+        const counter = countsRef(db, kind, id);
+        const ref = counter.collection("removals").doc(row.id);
+        const job = await ref.get();
+        if (job.exists) {
+          // The delete and its delivery job committed together. Retry the
+          // latest state even if an earlier invocation stopped mid-handoff.
+          await deliverDecision(db, ref);
+          const latest = await ref.get();
+          if (latest.exists &&
+              (["reserved", "sending", "ready"].includes(
+                  latest.get("notificationState")) ||
+              (latest.get("notificationState") === "failed" &&
+              latest.get("notificationAttempts") < 3))) {
+            throw new Error("Registration delivery pending.");
+          }
+          await ref.delete();
+          return;
+        }
+        // Console deletion bypasses changeSeats. Recount instead of applying
+        // a delta so duplicate events cannot release an extra seat.
+        if (row.get("removed") || !counted.includes(row.get("status"))) return;
+        const parents = kind === "course" ? "courses" : "activities";
+        await db.runTransaction(async (tx) => {
+          const program = await tx.get(db.collection(parents).doc(id));
+          if (!program.exists) return;
+          if (row.get("fullName") && (await tx.get(blockedNameRef(
+              program, row.ref.parent, row.get("fullName")))).exists) return;
+          await changeSeats(tx, program, null, null, {recount: true});
+        });
+      });
 }
 
 function inboxKeyHash(key) {
@@ -219,31 +282,47 @@ async function syncPage(db, collection, keyHash, token) {
   return {synced: true};
 }
 
-// "withdrawn" is understood by installed clients and occupies no seat.
 async function applyParticipantDecision(tx, program, row, decision, uid,
     expectedStatus) {
   const old = row.get("status");
   const removing = decision === "remove";
-  if (row.get("removed") === true) {
-    if (removing) return false;
+  if (row.get("removed") === true && !removing) {
     throw new HttpsError("failed-precondition", "Registration removed.");
   }
   if (expectedStatus !== undefined && old !== expectedStatus) {
     throw new HttpsError("failed-precondition", "Registration changed.");
   }
+  if (removing) {
+    const roster = row.ref.parent;
+    const kind = roster.id === "course_registrations" ? "course" : "activity";
+    const before = row.get("removed") === true ? null : old;
+    await changeSeats(tx, program, before, null);
+    tx.set(blockedNameRef(program, roster, row.get("fullName")),
+        {blocked: true});
+    if (row.get("fcmToken") && row.get("deviceKeyHash")) {
+      const outbox = countsRef(program.ref.firestore, kind, program.id)
+          .collection("removals").doc(row.id);
+      tx.create(outbox, {status: "withdrawn", removed: true,
+        programKind: kind === "activity" && program.get("kind") === "trip" ?
+          "trip" : kind,
+        deviceKeyHash: row.get("deviceKeyHash"), fcmToken: row.get("fcmToken"),
+        ...newDecision()});
+    }
+    tx.delete(row.ref);
+    return true;
+  }
   if (!counted.includes(old)) {
     throw new HttpsError("failed-precondition", "Invalid state.");
   }
-  if (!removing && old === decision) return false;
-  const next = removing ? "withdrawn" : decision;
-  await changeSeats(tx, program, old, next,
+  if (old === decision) return false;
+  await changeSeats(tx, program, old, decision,
       {device: row.get("deviceKeyHash")});
-  tx.update(row.ref, {status: next, removed: removing,
-    ...(removing ? {removedFrom: old} : {}), decidedBy: uid, updatedBy: uid,
+  tx.update(row.ref, {status: decision, removed: false,
+    decidedBy: uid, updatedBy: uid,
     decidedAt: FieldValue.serverTimestamp(), ...newDecision()});
   return true;
 }
 
 module.exports = {applyParticipantDecision, inboxPage, inboxKeyHash,
   syncPage, newDecision, deliverDecision,
-  recoverDecisionUpdates, recoverDecisionCreates};
+  recoverDecisionUpdates, recoverDecisionCreates, removalWorker};

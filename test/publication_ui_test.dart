@@ -354,17 +354,26 @@ void main() {
     ) async {
       await tester.pumpWidget(frame(const AnnouncementEditorDialog(), dark: dark));
       final visibility = find.widgetWithText(SwitchListTile, 'إظهار الإعلان للمستخدمين');
-      void expectNoNotificationControls() {
+      void expectTitleOption() {
         expect(find.text('إرسال إشعار للمستخدمين'), findsNothing);
-        expect(find.text('عرض العنوان في الإشعار'), findsNothing);
-        expect(find.byType(NotificationTitleReview), findsNothing);
+        expect(find.byType(NotificationTitleReview), upgradedFirebaseBackend ? findsOneWidget : findsNothing);
       }
 
-      expectNoNotificationControls();
+      expectTitleOption();
       if (!upgradedFirebaseBackend) {
         expect(visibility, findsNothing);
         return;
       }
+      await tester.enterText(find.byType(TextFormField).first, 'إعلان عام');
+      final checkbox = find.widgetWithText(CheckboxListTile, 'عرض العنوان في الإشعار');
+      expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final toggle = find.descendant(of: checkbox, matching: find.byType(Checkbox));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(checkbox).value, isTrue);
       final form = tester.widget<Form>(find.byType(Form));
       final fields = (form.child as Column).children;
       final description = find.widgetWithText(TextFormField, 'تفاصيل الإعلان (اختياري)');
@@ -377,7 +386,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(visibility).value, isFalse);
       expect(find.text('حفظ الإعلان المخفي'), findsOneWidget);
-      expectNoNotificationControls();
+      expect(tester.widget<CheckboxListTile>(checkbox).value, isTrue);
+      expectTitleOption();
     });
   }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+// ignore: depend_on_referenced_packages
+import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_interface.dart' as db;
 import 'package:firebase_core/firebase_core.dart';
 // Use the test host API bundled with the release's locked Firebase plugin.
 // ignore: depend_on_referenced_packages
@@ -57,6 +59,44 @@ void main() {
       expect(call['parameters'], {'deviceKey': key, 'inboxKey': 'b' * 64});
     }
   });
+
+  for (final kind in ['course', 'activity', 'trip']) {
+    testWidgets('Public $kind card follows availability without counts', (tester) async {
+      final course = kind == 'course';
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const query = 'dev.flutter.pigeon.cloud_firestore_platform_interface.FirebaseFirestoreHostApi.querySnapshot';
+      const channel = EventChannel('plugins.flutter.io/firebase_firestore/query/public-card',
+          StandardMethodCodec(db.PigeonCodec()));
+      messenger.setMockMessageHandler(query, (_) async =>
+          const StandardMessageCodec().encodeMessage(['public-card']));
+      late MockStreamHandlerEventSink sink;
+      messenger.setMockStreamHandler(channel, MockStreamHandler.inline(
+        onListen: (_, events) { sink = events; },
+      ));
+      addTearDown(() {
+        messenger.setMockMessageHandler(query, null);
+        messenger.setMockStreamHandler(channel, null);
+      });
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: course
+          ? const CoursesPage(isAdmin: false) : const ActivitiesPage(isAdmin: false))));
+      await tester.pump();
+      final metadata = db.InternalSnapshotMetadata(hasPendingWrites: false, isFromCache: false);
+      final label = {'course':'الدورة مكتملة العدد','trip':'الرحلة مكتملة العدد','activity':'النشاط مكتمل العدد'}[kind]!;
+      for (final (full, open) in [(false,true),(true,true),(false,false),(false,true)]) {
+        sink.success(db.InternalQuerySnapshot(metadata: metadata, documentChanges: [],
+          documents: [db.InternalDocumentSnapshot(metadata: metadata,
+            path: '${course ? "courses" : "activities"}/program', data: {
+              'title':'برنامج','capacity':1,'isOpen':open,'isFull':full,'isVisible':true,'kind':kind,
+            })]));
+        await tester.pumpAndSettle();
+        expect(find.text(label), full ? findsOneWidget : findsNothing);
+        final action = find.widgetWithText(FilledButton, course ? 'التسجيل في الدورة' : 'التسجيل للمشاركة');
+        expect(tester.widget<FilledButton>(action).enabled, open && !full);
+        expect(find.textContaining('الأماكن المتبقية'), findsNothing);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     for (final brightness in Brightness.values) {

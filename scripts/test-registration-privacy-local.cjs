@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 const {randomBytes, createHash} = require('node:crypto');
 
-const {recountClosedProgram} = require('./recount-registration-seats.cjs');
+const {initializeAvailability, recountClosedProgram} = require('./recount-registration-seats.cjs');
 
 async function testRegistrationPrivacy({db, call, token, apiRoot}) {
   assert.equal(new URL(apiRoot).hostname, '127.0.0.1');
@@ -80,7 +80,7 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
         }
         await program.set({...initialFields,hideAt:new Date(1)});
       }
-      const parentAtStart=(await program.get()).data();
+
       assert.ok((await submit(data)).status>=400,'missing visibility');
       await program.update({isVisible:false});
       assert.ok((await submit(data)).status>=400,'hidden program');
@@ -95,7 +95,10 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       const row=original[0].ref;
       assert.equal(original[0].get('status'),'accepted');
       assert.ok(original[0].get('inboxKeyHash'));
-      assert.deepEqual((await program.get()).data(),{...parentAtStart,isVisible:true});
+      const publicProgram=(await program.get()).data();
+      assert.equal(publicProgram.isFull,true);
+      assert.equal(publicProgram.isOpen,true);
+      for(const name of ['pendingCount','acceptedCount','rejectedCount']) assert.ok(!(name in publicProgram));
       const mine=await lookup(key), foreign=await lookup(other);
       assert.equal(mine.registrations[0].status,'accepted');
       assert.deepEqual(foreign.registrations,[]);
@@ -118,7 +121,6 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       await assert.rejects(recountClosedProgram(db,lower,program.id),/closed/);
       await program.update({isOpen:false});
       await row.delete();
-      await counts(0,1,0);
       await recountClosedProgram(db,lower,program.id);
       await counts(0,0,0);
       await program.update({isOpen:true,registrationMode:'approval',title:'Updated program title'});
@@ -217,8 +219,11 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       const removeApproved = () => decideFrom(winner,'remove','accepted');
       const removals=await Promise.all([removeApproved(),removeApproved()]);
       assert.equal(removals.filter(v=>v.body.result?.changed).length,1);
-      assert.equal((await lookup(winnerKey)).registrations[0].removed,true);
-      assert.equal((await winner.get()).get('status'),'withdrawn');
+      assert.deepEqual((await lookup(winnerKey)).registrations,[]);
+      assert.equal((await winner.get()).exists,false);
+      assert.equal((await program.get()).get('isFull'),false);
+      assert.equal((await call('adminAdd'+kind+'Participant',{
+        [field]:program.id,fullName:replay.fullName},token)).status,409);
       await counts(0,0,0);
       assert.ok((await decide(winner,'accepted')).status>=400);
 
@@ -228,8 +233,8 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
         const pending=(await rows()).docs.find(doc=>doc.get('fullName')===request.fullName);
         assert.equal((await decideFrom(pending.ref,action,'pending')).body.result.changed,true);
         const result=await pending.ref.get();
-        assert.equal(result.get('status'),action==='remove'?'withdrawn':'rejected');
-        assert.equal(result.get('removed'),action==='remove');
+        assert.equal(result.exists,action!=='remove');
+        if(result.exists) assert.equal(result.get('status'),'rejected');
         await counts(0,0,action==='remove'?0:1);
         await eraseAndRecount(pending.ref);
         await counts(0,0,0);
@@ -292,9 +297,12 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.deepEqual(await submit(family),acceptedResponse);
       assert.equal((await rows()).size,allowance,'prior-hour cap holds');
       await seeds[0].update({status:'withdrawn'});
-      await program.update({isOpen:false});
-      await recountClosedProgram(db,lower,program.id);
-      await program.update({isOpen:true});
+      // A withdrawal recorded outside the callable wakes the counter worker.
+      for(let i=0;i<240;i++){
+        if((await inventory.get()).get('pendingCount')===allowance/2-1) break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      await counts(allowance/2-1,allowance/2,0);
       assert.deepEqual(await submit(family),acceptedResponse);
       await counts(allowance/2,allowance/2,0);
       for (let i=2;i<allowance;i++) assert.deepEqual(await submit(family),acceptedResponse);
@@ -384,6 +392,8 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
       assert.deepEqual(await recountClosedProgram(db,lower,closed.id),repaired);
       assert.equal((await secureLookup()).registrations.length,2);
       await closed.delete();
+      assert.deepEqual((await lookup(freshDevice)).registrations,[]);
+      assert.equal((await secureLookup()).registrations.length,2);
       console.log('PASS '+kind+': immediate private inbox for multiple participants, decision reversals, restart credentials, no cross-device claim or duplicate transfer');
       console.log('PASS '+kind+': immediate pending/automatic seats, concurrent admission, duplicates, full, decisions, seat release, privacy, legacy records, active cap, rate limit and pagination');
     } finally {
@@ -396,4 +406,60 @@ async function testRegistrationPrivacy({db, call, token, apiRoot}) {
     }
   }
 }
-module.exports={testRegistrationPrivacy};
+// Run with real emulator transactions and an intercepted FCM sender.
+async function testRemovalDelivery({db, handlers, staff, messages}) {
+  assert.equal(process.env.GCLOUD_PROJECT, 'demo-masjid-hidden');
+  for (const type of ['course','activity','trip']) {
+    const course = type === 'course';
+    const kind = course ? 'course' : 'activity';
+    const cap = course ? 'Course' : 'Activity';
+    const parent = db.collection(course ? 'courses' : 'activities').doc();
+    const counter = db.collection(kind+'_counts').doc(parent.id);
+    const roster = db.collection(kind+'_registrations');
+    const row = type === 'activity' ? roster.doc(randomBytes(32).toString('hex')) : roster.doc();
+    await parent.set({capacity:1,isOpen:false,isVisible:true,kind:type,acceptedCount:4});
+    await row.set({[kind+'Id']:parent.id,fullName:'Synthetic participant',phone:'0000000000',
+      status:'accepted',deviceKeyHash:'private-test-hash',fcmToken:'private-test-token'});
+    await initializeAvailability(db);
+    const initial=await parent.get();
+    assert.equal(initial.get('isFull'),true);
+    assert.equal(initial.get('acceptedCount'),undefined);
+    assert.equal((await counter.get()).get('acceptedCount'),1);
+    const request={data:{[kind+'Id']:parent.id,registrationId:row.id,
+      decision:'remove',expectedStatus:'accepted'}};
+    const fn=handlers['decide'+cap+'Registration'];
+    await assert.rejects(fn.run(request),{code:'unauthenticated'});
+    await assert.rejects(fn.run({...request,auth:{uid:staff.uid,token:{}}}),{code:'permission-denied'});
+    const before=await row.get();
+    const decisions=await Promise.all([1,2].map(()=>fn.run({...request,auth:staff})));
+    assert.equal(decisions.filter(d=>d.changed).length,1);
+    assert.equal((await row.get()).exists,false);
+    assert.equal((await parent.get()).get('isFull'),false);
+    assert.equal((await parent.get()).get('isOpen'),false);
+    assert.equal((await counter.get()).get('acceptedCount'),0);
+    const outbox=counter.collection('removals').doc(row.id);
+    const endpoint='http://'+process.env.FIRESTORE_EMULATOR_HOST+'/v1/projects/'+
+      process.env.GCLOUD_PROJECT+'/databases/(default)/documents/';
+    assert.equal((await fetch(endpoint+outbox.path)).status,403);
+    const start=messages.length;
+    const worker=handlers['notify'+cap+'ParticipantRemoval'];
+    await worker.run({data:before});
+    await worker.run({data:before});
+    assert.equal(messages.length,start+1);
+    assert.equal(messages[start].token,'private-test-token');
+    const label={course:'الدورة',activity:'النشاط',trip:'الرحلة'}[type];
+    assert.deepEqual(messages[start].notification,{title:'تحديث بشأن التسجيل',body:'لقد تم إخراجك من '+label+'.'});
+    assert.deepEqual(messages[start].data,{type:'registration_update'});
+    assert.equal((await outbox.get()).exists,false);
+    const guards=await counter.collection('blockedNames').get();
+    assert.equal(guards.size,1);
+    assert.deepEqual(guards.docs[0].data(),{blocked:true});
+    await handlers['delete'+cap].run({auth:staff,data:{[kind+'Id']:parent.id}});
+    const cleanup=course?'cleanupDeletedCourseRegistrations':'cleanupDeletedActivityAssets';
+    await handlers[cleanup].run({params:{[kind+'Id']:parent.id},data:initial});
+    assert.equal((await guards.docs[0].ref.get()).exists,false);
+    assert.equal((await counter.get()).exists,false);
+  }
+  console.log('PASS existing-program backfill, course/activity/trip removal, private delivery, replay and cascade cleanup');
+}
+module.exports={testRegistrationPrivacy,testRemovalDelivery};

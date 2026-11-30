@@ -39,7 +39,7 @@ Module._load=originalLoad;
 class Database {
   constructor(){this.tables = new Map();}
   table(name){if(!this.tables.has(name))this.tables.set(name,new Map());return this.tables.get(name);}
-  ref(name,id){return {id, name, parent:{id:name}, firestore:this, db:this, collection:child=>this.collection(name+"/"+id+"/"+child), get:async()=>this.snapshot(name,id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
+  ref(name,id){return {id, name, parent:{id:name.split('/').at(-1)}, firestore:this, db:this, collection:child=>this.collection(name+"/"+id+"/"+child), get:async()=>this.snapshot(name,id), delete:async()=>this.table(name).delete(id), update:async(data)=>{Object.assign(this.table(name).get(id),data);}};}
   snapshot(name,id){const value=this.table(name).get(id);return {
     exists:value!==undefined,id,ref:this.ref(name,id),get:(key)=>value?.[key],
     data:()=>value?{...value}:undefined,
@@ -236,6 +236,31 @@ async function testDecisionRecovery(kind){
   assert.equal(row.fcmToken,rotated);
   assert.equal(delivered.length,beforeLateFailure+1);
   assert.deepEqual(delivered.at(-1).notification,accepted);
+  for(const programKind of isCourse ? ['course'] : ['trip','activity']) {
+    const regId = crypto.randomBytes(32).toString('hex');
+    const program = db.table(parents).get(programId);
+    program.kind=programKind;
+    const before=delivered.length;
+    db.table(collection).set(regId,{...row,fullName:'Removed '+programKind,status:'accepted'});
+    db.table(kind+'_counts').set(programId,{pendingCount:0,acceptedCount:1,rejectedCount:0});
+    const command={data:{[itemId]:programId,registrationId:regId,decision:'remove',expectedStatus:'accepted'}};
+    const job={data:db.snapshot(collection,regId)};
+    await decide.handle(command);
+    await decide.handle(command);
+    assert.equal(db.table(collection).has(regId),false);
+    const outbox=kind+'_counts/'+programId+'/removals';
+    assert.equal(db.snapshot(outbox,regId).get('fullName'),undefined);
+    const removal=functions[isCourse?'notifyCourseParticipantRemoval':'notifyActivityParticipantRemoval'];
+    failNext='messaging/server-unavailable';
+    await assert.rejects(removal.handle(job),/pending/);
+    await removal.handle(job);
+    await removal.handle(job);
+    assert.equal(delivered.length,before+1);
+    assert.equal(delivered.at(-1).token,rotated);
+    const labels={course:'الدورة',trip:'الرحلة',activity:'النشاط'};
+    assert.deepEqual(delivered.at(-1).notification,{title:'تحديث بشأن التسجيل',body:'لقد تم إخراجك من '+labels[programKind]+'.'});
+    assert.equal(db.table(outbox).has(regId),false);
+  }
   console.log(`PASS ${kind}: Arabic decisions, both reversals, registration and automatic delivery, rotation, bounded retries and deduplication`);
 }
 
@@ -245,7 +270,7 @@ async function testPublisherSaves() {
   const id = 'publication12345';
   const title = 'حلقة التجويد';
   const program = {registrationMode:'approval', isOpen:true, isVisible:true};
-  db.table('courses').set(id, {isVisible:false});
+  db.table('courses').set(id, {isVisible:false,capacity:null,isFull:false});
   for (const [collection, save, data] of [
     ['courses', courses.makeCourseFunctions(deps).saveCourse, {...program, courseId:id}],
     ['activities', activities.makeActivityFunctions(deps).saveActivity, {...program, activityId:id, kind:'trip'}],
@@ -313,7 +338,7 @@ async function testPublic(){
     assert.deepEqual(sends.map(m=>m.token).sort(), ['silent','deleted'].includes(mode)?[]:[tokens[2],tokens[3],tokens[4]].sort(),mode);
     for (const message of sends) {
       assert.deepEqual(message.notification,{title:'إعلان جديد من المسجد:',
-        body:['reviewed','restored'].includes(mode)?record.title:'تنويه من إدارة المسجد.'});
+        body:['reviewed','restored'].includes(mode)?record.title:'افتح التطبيق للاطلاع على التفاصيل.'});
       assert.deepEqual(message.data,{type:'new_public_item',section:'1',kind:'announcements'});
     }
   }

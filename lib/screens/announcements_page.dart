@@ -1,3 +1,4 @@
+import '../widgets/notification_title_review.dart';
 import '../services/backend_release.dart';
 import '../services/public_installation.dart';
 
@@ -551,6 +552,7 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
   String? _submittedReminder;
   String? _reminderRequestId;
   String? _reminderError;
+  String? _reviewedNewsTitle;
   bool recordedLesson = false;
   String recordingUrl = '';
   bool _isImportant = false;
@@ -723,9 +725,9 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
 
   Future<void> _save() async {
     if (_isSaving || !_formKey.currentState!.validate()) return;
-    // Saving a new news item approves this exact wording for its notification.
-    final approvedNewsTitle = widget.document == null && !recordedLesson
-        ? _titleController.text.trim()
+    final approvedNewsTitle = widget.document == null && !recordedLesson &&
+        _reviewedNewsTitle == _titleController.text.trim()
+        ? _reviewedNewsTitle
         : null;
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
@@ -953,6 +955,12 @@ class _AnnouncementEditorDialogState extends State<AnnouncementEditorDialog> {
                       return null;
                     },
                   ),
+                  if (upgradedFirebaseBackend && widget.document == null && !recordedLesson)
+                    NotificationTitleReview(
+                      controller: _titleController,
+                      reviewedTitle: _reviewedNewsTitle,
+                      onChanged: _isSaving ? null : (v) => setState(() => _reviewedNewsTitle = v),
+                    ),
                   if (upgradedFirebaseBackend && widget.document != null)
                     visibilityControl,
                   if (upgradedFirebaseBackend && widget.document == null)

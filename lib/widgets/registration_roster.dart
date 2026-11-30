@@ -54,9 +54,9 @@ class _RegistrationRosterState extends State<RegistrationRoster> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: Text(changingExisting ? 'تعديل قرار التسجيل' : '$label التسجيل'),
+        title: Text(decision == 'remove' ? 'حذف التسجيل' : changingExisting ? 'تعديل قرار التسجيل' : '$label التسجيل'),
         content: Text(
-          changingExisting
+          decision == 'remove' ? 'هل تريد حذف تسجيل هذا المشارك نهائيًا؟' : changingExisting
               ? 'هل تريد تغيير حالة هذا المشارك من $previousLabel إلى $nextLabel؟'
               : 'هل تريد تأكيد القرار؟',
         ),
@@ -79,7 +79,7 @@ class _RegistrationRosterState extends State<RegistrationRoster> {
       // "pending" when correcting an earlier acceptance or rejection.
       final notified = await widget.decide(id, decision, expectedStatus);
       _notice(
-        notified
+        decision == 'remove' ? 'تم حذف التسجيل.' : notified
             ? 'تم حفظ القرار وإرسال الإشعار'
             : 'تم حفظ القرار، ولم يتم تأكيد إرسال الإشعار.',
       );
@@ -326,10 +326,18 @@ class _ParticipantCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              (data['fullName'] ?? '').toString(),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Row(children: [
+              Expanded(child: Text(
+                (data['fullName'] ?? '').toString(),
+                style: Theme.of(context).textTheme.titleMedium,
+              )),
+              IconButton(
+                tooltip: 'حذف',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: backendReady && !operationBusy
+                    ? () => onDecision('remove', status) : null,
+              ),
+            ]),
             const SizedBox(height: 3),
             Text('رقم الهاتف: ${phone.isEmpty ? 'غير متوفر' : phone}'),
             const SizedBox(height: 9),

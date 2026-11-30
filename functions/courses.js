@@ -13,7 +13,7 @@ const {cleanupDeletedProgram} = require("./deletion_cleanup");
 const {FieldValue, Timestamp} = require("firebase-admin/firestore");
 const {applyParticipantDecision, inboxPage, inboxKeyHash, syncPage,
   deliverDecision, recoverDecisionUpdates,
-  recoverDecisionCreates} =
+  recoverDecisionCreates, removalWorker} =
     require("./registration_privacy");
 const {registrationForName, countsRef, changeSeats, initialRegistration,
   installationAllowance, checkCapacityChange} =
@@ -82,9 +82,10 @@ function requireCourseId(value) {
   return value;
 }
 
-/** Validate a hash-derived registration ID. */
-function requireRegistrationId(value) {
-  if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) {
+/** Older registrations can have a Firestore auto-ID. */
+function requireRegistrationId(value, decision) {
+  const legacy = decision === "remove" && /^[a-zA-Z0-9]{20}$/.test(value);
+  if (typeof value !== "string" || (!/^[a-f0-9]{64}$/.test(value) && !legacy)) {
     throw new HttpsError("invalid-argument", "Invalid registration ID.");
   }
   return value;
@@ -182,6 +183,7 @@ function makeCourseFunctions({db, requireAdmin}) {
   return {
     // Idempotent one-time upgrade: existing courses remain public by default.
     // Administrator-only, invoked when the admin first opens the courses tab.
+    notifyCourseParticipantRemoval: removalWorker(db, "course"),
     notifyAutomaticCourseDecision: recoverDecisionCreates(db,
         "course_registrations"),
     recoverCourseDecisionDelivery: recoverDecisionUpdates(db,
@@ -247,6 +249,7 @@ function makeCourseFunctions({db, requireAdmin}) {
                 updatedAt: FieldValue.serverTimestamp()});
             } else {
               tx.create(ref, {...validated, registrationNameVersion: 1,
+                isFull: false,
                 isVisible: validated.isVisible ?? true,
                 createdAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
@@ -405,7 +408,8 @@ function makeCourseFunctions({db, requireAdmin}) {
             // Earlier secure clients need this flag to display these rows.
             needsLegacyVerification: false,
             nextCursor: snapshots.nextCursor,
-            registrations: snapshots.docs.map((item) => ({
+            registrations: snapshots.docs.filter((item) =>
+              currentTitles.has(item.get("courseId"))).map((item) => ({
               installationAccess: true,
               courseId: item.get("courseId"),
               courseTitle: currentTitles.get(item.get("courseId")) ||
@@ -423,7 +427,8 @@ function makeCourseFunctions({db, requireAdmin}) {
       const adminUid = await requireAdmin(request);
       const data = request.data || {};
       const courseId = requireCourseId(data.courseId);
-      const registrationId = requireRegistrationId(data.registrationId);
+      const registrationId = requireRegistrationId(data.registrationId,
+          data.decision);
       if (!["accepted", "rejected", "remove"].includes(data.decision)) {
         throw new HttpsError("invalid-argument", "Invalid decision.");
       }
@@ -434,6 +439,10 @@ function makeCourseFunctions({db, requireAdmin}) {
         const [registration, course] = await Promise.all([
           tx.get(regRef), tx.get(courseRef),
         ]);
+        if (course.exists && !registration.exists &&
+            data.decision === "remove") {
+          return {changed: false};
+        }
         if (!registration.exists || registration.get("courseId") !==
             courseId || !course.exists) {
           throw new HttpsError("not-found", "Registration not found.");
@@ -442,7 +451,8 @@ function makeCourseFunctions({db, requireAdmin}) {
             data.decision, adminUid, data.expectedStatus);
         return {changed};
       });
-      const notified = decision.changed && await deliverDecision(db, regRef);
+      const notified = decision.changed && data.decision !== "remove" &&
+        await deliverDecision(db, regRef);
       return {notified, changed: decision.changed};
     }),
 

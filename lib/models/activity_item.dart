@@ -15,6 +15,7 @@ class ActivityItem {
   final int pendingCount;
   final int rejectedCount;
   final String registrationMode;
+  final bool publicFull;
   final bool isOpen;
   final bool isVisible;
 
@@ -33,6 +34,7 @@ class ActivityItem {
     required this.pendingCount,
     required this.rejectedCount,
     required this.registrationMode,
+    this.publicFull = false,
     required this.isOpen,
     required this.isVisible,
   });
@@ -65,13 +67,14 @@ class ActivityItem {
       pendingCount: (counts?['pendingCount'] as num?)?.toInt() ?? 0,
       rejectedCount: (counts?['rejectedCount'] as num?)?.toInt() ?? 0,
       registrationMode: (d['registrationMode'] ?? 'approval').toString(),
+      publicFull: d['isFull'] == true,
       isOpen: d['isOpen'] == true,
       isVisible: d['isVisible'] == true,
     );
   }
 
   bool get isFull =>
-      capacity != null && acceptedCount + pendingCount >= capacity!;
+      capacity != null && (publicFull || acceptedCount + pendingCount >= capacity!);
   int? get remaining => capacity == null
       ? null
       : (capacity! - acceptedCount - pendingCount).clamp(0, capacity!).toInt();

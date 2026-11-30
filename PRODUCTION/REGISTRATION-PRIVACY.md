@@ -13,6 +13,16 @@ Pending and accepted participants each occupy one seat. Rejected, withdrawn, can
 - Retire `manageCourseRegistration` and `manageActivityRegistration` in `us-central1` if deployed. The new inbox and the staff roster do not call either endpoint.
 - Patch iOS and Android release `1.0.0+4` and republish the updated legal text to Hosting target `legal`. This change uses the existing native credential storage and Firestore rules.
 
+## Rollout for public availability, roster removal and announcement title choice
+
+1. Deploy the new `me-west1` deletion triggers `notifyCourseParticipantRemoval` and `notifyActivityParticipantRemoval` before enabling the new roster action. Update `recoverCourseDecisionDelivery` and `recoverActivityDecisionDelivery` for externally recorded withdrawals.
+2. In `us-central1`, update `registerForCourse`, `registerForActivity`, `adminAddCourseParticipant`, `adminAddActivityParticipant`, `decideCourseRegistration`, `decideActivityRegistration`, `myCourseRegistrations`, `myActivityRegistrations`, `saveCourse`, `saveActivity`, `reconcileCourseCounts`, `notifyNewAnnouncement` and `notifyHiddenAnnouncement`.
+3. From the repository root, with authorized Application Default Credentials and no `FIRESTORE_EMULATOR_HOST`, run `node scripts/recount-registration-seats.cjs masjid-khalid-app --initialize-availability` once. This initializes older programs from their rosters and preserves the manual open setting. It is safe to retry.
+4. Verify completion with read-only access. The initialization command prints no success summary, so check that its exit code is zero. Enumerate every document in both `courses` and `activities` (trips are in `activities`) and confirm each has a Boolean `isFull`. Filtering for `isFull == false` would miss documents without the field. For programs with a positive capacity, the flag must equal `pendingCount + acceptedCount >= capacity` using the matching private `course_counts` or `activity_counts` document. An uncapped program must have `isFull == false`. A newly created empty program may have no private counter yet. Spot-check against the non-removed roster and compare a manually closed program's `isOpen` with its pre-run value. If interrupted, rerun the same command. It skips programs that already have a Boolean flag.
+5. Stage and verify Shorebird patches against iOS and Android `1.0.0+4`. This rollout uses the existing rules, indexes, Hosting content and native dependencies.
+
+Confirmed individual removal deletes the private registration and retains a private, program-specific name digest for duplicate prevention until program deletion. If the row has a push destination, its private delivery job holds the destination until delivery processing finishes or program cleanup removes it.
+
 ## Removing fictional records in Firebase Console
 
 1. In project **masjid-khalid-app**, close registration for the specific program and pause staff roster changes. Record its document ID and previous open setting.
@@ -24,7 +34,7 @@ node scripts/recount-registration-seats.cjs masjid-khalid-app course COURSE_ID
 node scripts/recount-registration-seats.cjs masjid-khalid-app activity ACTIVITY_ID
 ```
 
-4. Compare the reported pending, accepted and rejected totals with the remaining roster. Available seats equal capacity minus pending minus accepted. If all fictional rows were removed the three totals should be zero. Restore the program's prior open setting only after the totals match. Repeat separately for every affected program. The recount is safe to retry and writes only the selected private counter.
+4. Compare the reported pending, accepted and rejected totals with the remaining roster. Available seats equal capacity minus pending minus accepted. If all fictional rows were removed the three totals should be zero. Restore the program's prior open setting only after the totals match. Repeat separately for every affected program. The recount is safe to retry and synchronizes the selected program's private counter and public full indicator.
 
 ## Retention decisions for the publisher
 

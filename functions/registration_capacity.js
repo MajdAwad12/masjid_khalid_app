@@ -12,21 +12,33 @@ function canonicalName(value) {
 
 // Every writer reads the same name-derived document inside its transaction.
 // Older programs can also have phone-derived or random registration IDs.
-async function registrationForName(tx, program, roster, parentField, fullName) {
+function nameId(program, roster, fullName) {
   const name = canonicalName(fullName);
   if (!name) throw new HttpsError("invalid-argument", "Name is empty.");
-  const id = createHash("sha256").update(JSON.stringify([
+  return createHash("sha256").update(JSON.stringify([
     roster.id, program.id, name,
   ])).digest("hex");
+}
+
+function blockedNameRef(program, roster, fullName) {
+  const kind = roster.id === "course_registrations" ? "course" : "activity";
+  return countsRef(program.ref.firestore, kind, program.id)
+      .collection("blockedNames").doc(nameId(program, roster, fullName));
+}
+
+async function registrationForName(tx, program, roster, parentField, fullName) {
+  const id = nameId(program, roster, fullName);
   const ref = roster.doc(id);
-  const direct = await tx.get(ref);
-  if (direct.exists) return {ref, exists: true};
+  const [direct, removed] = await tx.getAll(ref,
+      blockedNameRef(program, roster, fullName));
+  if (direct.exists || removed.exists) return {ref, exists: true};
   if (program.get("registrationNameVersion") !== 1) {
     const legacy = await tx.get(roster.where(parentField, "==", program.id)
         .select("fullName"));
     const exists = legacy.docs.some((row) => {
       const stored = row.get("fullName");
-      return typeof stored === "string" && canonicalName(stored) === name;
+      return typeof stored === "string" &&
+        canonicalName(stored) === canonicalName(fullName);
     });
     return {ref, exists};
   }
@@ -52,6 +64,18 @@ async function rosterCounts(tx, roster) {
   return Object.fromEntries(entries);
 }
 
+function publishFull(tx, program, counts, capacity = program.get("capacity")) {
+  const isFull = capacity > 0 &&
+    counts.pendingCount + counts.acceptedCount >= capacity;
+  const fields = {};
+  if (program.get("isFull") !== isFull) fields.isFull = isFull;
+  for (const state of states) {
+    const key = state + "Count";
+    if (program.get(key) !== undefined) fields[key] = FieldValue.delete();
+  }
+  if (Object.keys(fields).length) tx.update(program.ref, fields);
+}
+
 // Every seat mutation locks the same private document, including the first
 // reservation on older programs whose public counters may have drifted.
 async function changeSeats(tx, program, from, to, options = {}) {
@@ -74,7 +98,10 @@ async function changeSeats(tx, program, from, to, options = {}) {
     const capacity = program.get("capacity");
     const occupied = counts.pendingCount + counts.acceptedCount;
     if (capacity > 0 && occupied >= capacity) {
-      if (publicSubmission) return false;
+      if (publicSubmission) {
+        publishFull(tx, program, counts);
+        return false;
+      }
       throw new HttpsError("resource-exhausted", "No available seats.");
     }
     if (device) {
@@ -91,29 +118,24 @@ async function changeSeats(tx, program, from, to, options = {}) {
   }
   if (states.includes(from)) counts[from + "Count"]--;
   if (states.includes(to)) counts[to + "Count"]++;
-  // Older clients disable enrollment using the historical parent fields.
-  // Retire these on staff writes only. Public submissions never change the
-  // public document, even the first time a private counter is initialized.
-  if (!publicSubmission && states.some((state) =>
-    program.get(state + "Count") !== undefined)) {
-    tx.update(program.ref, {acceptedCount: FieldValue.delete(),
-      pendingCount: FieldValue.delete(), rejectedCount: FieldValue.delete()});
-  }
+  publishFull(tx, program, counts);
   tx.set(ref, counts);
   return counts;
 }
 
 async function checkCapacityChange(tx, program, capacity) {
   const old = program.get("capacity");
-  if (capacity == null || (old > 0 && capacity >= old)) return;
+  if (old === capacity && typeof program.get("isFull") === "boolean") return;
   const kind = program.ref.parent.id === "courses" ? "course" : "activity";
   const roster = program.ref.firestore.collection(kind + "_registrations")
       .where(kind + "Id", "==", program.id);
   const counts = await rosterCounts(tx, roster);
-  if (capacity < counts.pendingCount + counts.acceptedCount) {
+  if (capacity > 0 && capacity < counts.pendingCount + counts.acceptedCount) {
     throw new HttpsError("failed-precondition",
         "Capacity below occupied seats.");
   }
+  publishFull(tx, program, counts, capacity);
+  tx.set(countsRef(program.ref.firestore, kind, program.id), counts);
 }
 
 function initialRegistration(status) {
@@ -125,5 +147,7 @@ function initialRegistration(status) {
     ...(automatic ? {notifyAutomatic: true} : {})};
 }
 
-module.exports = {rosterCounts, registrationForName, countsRef, changeSeats,
+module.exports = {rosterCounts, blockedNameRef, publishFull,
+  registrationForName,
+  countsRef, changeSeats,
   initialRegistration, installationAllowance, checkCapacityChange};
