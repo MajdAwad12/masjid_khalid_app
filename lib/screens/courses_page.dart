@@ -11,6 +11,7 @@ import '../services/course_notifications_service.dart';
 import '../services/courses_service.dart';
 import '../widgets/app_theme.dart';
 import '../widgets/course_status_badge.dart';
+import '../widgets/masjid_media.dart';
 import '../widgets/masjid_section_style.dart';
 import 'course_editor_dialog.dart';
 import 'course_registration_dialog.dart';
@@ -422,6 +423,15 @@ class _CourseCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (course.imagePath.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  MosqueStoredImage(
+                    key: ValueKey(course.imagePath),
+                    path: course.imagePath,
+                    height: 210,
+                    zoomable: true,
+                  ),
+                ],
                 if (course.description.trim().isNotEmpty) ...[
                   const SizedBox(height: 16),
                   Container(

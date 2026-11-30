@@ -121,7 +121,13 @@ class MosqueMedia {
 class MosqueStoredImage extends StatefulWidget {
   final String path;
   final double height;
-  const MosqueStoredImage({super.key, required this.path, this.height = 190});
+  final bool zoomable;
+  const MosqueStoredImage({
+    super.key,
+    required this.path,
+    this.height = 190,
+    this.zoomable = false,
+  });
 
   @override
   State<MosqueStoredImage> createState() => _MosqueStoredImageState();
@@ -161,20 +167,70 @@ class _MosqueStoredImageState extends State<MosqueStoredImage> {
             ),
           );
         }
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: Image.memory(
-            snapshot.data!,
-            width: double.infinity,
-            height: widget.height,
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => const Padding(
-              padding: EdgeInsets.all(24),
-              child: Icon(Icons.broken_image_outlined),
-            ),
+        final image = Image.memory(
+          snapshot.data!,
+          width: double.infinity,
+          height: widget.height,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const Padding(
+            padding: EdgeInsets.all(24),
+            child: Icon(Icons.broken_image_outlined),
           ),
         );
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: widget.zoomable
+              ? ZoomablePublicationImage(image: image)
+              : image,
+        );
       },
+    );
+  }
+}
+
+class ZoomablePublicationImage extends StatelessWidget {
+  const ZoomablePublicationImage({super.key, required this.image});
+
+  final Image image;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'تكبير الصورة',
+      child: GestureDetector(
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (context) => Dialog.fullscreen(
+            child: SafeArea(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  InteractiveViewer(
+                    maxScale: 8,
+                    child: Image(
+                      image: image.image,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.high,
+                      errorBuilder: image.errorBuilder,
+                    ),
+                  ),
+                  PositionedDirectional(
+                    top: 4,
+                    end: 4,
+                    child: IconButton.filled(
+                      tooltip: 'إغلاق الصورة',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        child: image,
+      ),
     );
   }
 }

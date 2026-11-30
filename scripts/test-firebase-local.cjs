@@ -156,6 +156,7 @@ async function main() {
     check(!(await installation.get()).exists,'opt-out removes public subscription');
     if (storageHost && PROJECT.startsWith('demo-')) {
       const bucket=requireFx('firebase-admin/storage').getStorage().bucket(PROJECT+'.appspot.com');
+      await require('./test-course-images-local.cjs')({db, bucket, host: storageHost, call, token});
       const upload = path => fetch('http://'+storageHost+'/v0/b/'+bucket.name+
         '/o?name='+encodeURIComponent(path), {method:'POST', headers:{
           Authorization:'Firebase '+token,'Content-Type':'image/png'}, body:Buffer.from('test')});

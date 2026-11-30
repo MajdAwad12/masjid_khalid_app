@@ -175,7 +175,7 @@ class _SpiritualCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF252B27) : AppColors.surface,
         border: Border.all(
@@ -190,7 +190,7 @@ class _SpiritualCard extends StatelessWidget {
             textAlign: TextAlign.center,
             style: const TextStyle(
               color: AppColors.gold,
-              fontSize: 12,
+              fontSize: 15,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -201,7 +201,7 @@ class _SpiritualCard extends StatelessWidget {
             style: TextStyle(
               color: scheme.onSurface,
               fontWeight: FontWeight.w600,
-              fontSize: 19,
+              fontSize: 25,
               height: 1.7,
             ),
           ),
@@ -210,7 +210,7 @@ class _SpiritualCard extends StatelessWidget {
             Text(
               data.source,
               textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14),
             ),
           ],
         ],

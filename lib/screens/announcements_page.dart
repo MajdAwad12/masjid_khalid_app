@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 import '../widgets/masjid_media.dart';
+import '../widgets/announcement_link_text.dart';
 
 import 'dart:convert';
 import 'dart:math';
@@ -22,6 +23,7 @@ import '../widgets/masjid_section_style.dart';
 
 // Colors used by the existing mosque application.
 class AnnouncementColors {
+  static const dividerGold = Color(0xFFFFC107);
   static const gold = Color(0xFFA16602);
   static const dark = Color(0xFF342F27);
   static const muted = Color(0xFF756C5D);
@@ -289,9 +291,9 @@ class AnnouncementCard extends StatelessWidget {
           children: [
             Container(
               width: 6,
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFD700),
-                borderRadius: const BorderRadiusDirectional.only(
+              decoration: const BoxDecoration(
+                color: AnnouncementColors.dividerGold,
+                borderRadius: BorderRadiusDirectional.only(
                   topStart: Radius.circular(22),
                   bottomStart: Radius.circular(22),
                 ),
@@ -321,7 +323,7 @@ class AnnouncementCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 14),
                     ],
-                    Text(
+                    AnnouncementLinkText(
                       title,
                       style: TextStyle(
                         fontSize: 22,
@@ -365,7 +367,7 @@ class AnnouncementCard extends StatelessWidget {
                           ),
                           borderRadius: BorderRadius.circular(14),
                         ),
-                        child: Text(
+                        child: AnnouncementLinkText(
                           description,
                           style: TextStyle(
                             fontSize: 16,
@@ -377,34 +379,42 @@ class AnnouncementCard extends StatelessWidget {
                       ),
                     ],
                     if (hidden && isAdmin && (data['imagePath'] ?? '') != '')
-                      MosqueStoredImage(path: data['imagePath'] as String)
+                      MosqueStoredImage(
+                        path: data['imagePath'] as String,
+                        zoomable: true,
+                      )
                     else if (imageUrl.isNotEmpty) ...[
                       const SizedBox(height: 15),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(14),
-                        child: Image.network(
-                          imageUrl,
-                          width: double.infinity,
-                          fit: BoxFit.contain,
-                          errorBuilder: (context, error, stackTrace) {
-                            return Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Center(
-                                child: Text(
-                                  'تعذر عرض الصورة',
-                                  style: TextStyle(
-                                    color: scheme.onSurfaceVariant,
+                        child: ZoomablePublicationImage(
+                          image: Image.network(
+                            imageUrl,
+                            width: double.infinity,
+                            fit: BoxFit.contain,
+                            errorBuilder: (context, error, stackTrace) {
+                              return Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Center(
+                                  child: Text(
+                                    'تعذر عرض الصورة',
+                                    style: TextStyle(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ],
                     if (publishedDate != null) ...[
                       const SizedBox(height: 16),
-                      const Divider(color: Color(0xFFFFC107), thickness: 2),
+                      const Divider(
+                        color: AnnouncementColors.dividerGold,
+                        thickness: 2,
+                      ),
                       const SizedBox(height: 8),
                       Align(
                         alignment: Alignment.centerLeft,

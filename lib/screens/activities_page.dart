@@ -355,7 +355,11 @@ class _ActivityCard extends StatelessWidget {
                 ),
                 if (item.imagePath.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  MosqueStoredImage(path: item.imagePath, height: 210),
+                  MosqueStoredImage(
+                    path: item.imagePath,
+                    height: 210,
+                    zoomable: true,
+                  ),
                 ],
                 if (item.description.trim().isNotEmpty) ...[
                   const SizedBox(height: 12),

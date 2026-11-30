@@ -292,7 +292,11 @@ class _HomeworkNotebookCard extends StatelessWidget {
                     ],
                     if (path.isNotEmpty) ...[
                       const SizedBox(height: 15),
-                      MosqueStoredImage(path: path, height: 220),
+                      MosqueStoredImage(
+                        path: path,
+                        height: 220,
+                        zoomable: true,
+                      ),
                     ],
                     if (dueAt != null) ...[
                       const SizedBox(height: 15),

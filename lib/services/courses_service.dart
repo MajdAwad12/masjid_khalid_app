@@ -2,6 +2,7 @@ import 'public_installation.dart';
 import 'registration_privacy.dart';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/course.dart';
 
@@ -14,6 +15,8 @@ class CoursesService {
 
   static Future<String> saveCourse({
     Course? existing,
+    String? newCourseId,
+    String? imagePath,
     required String title,
     String? reviewedPushTitle,
     required String description,
@@ -27,7 +30,13 @@ class CoursesService {
   }) async {
     if (isVisible) await PublicInstallation.confirmPublisher();
     final response = await _functions.httpsCallable('saveCourse').call({
-      if (existing != null) 'courseId': existing.id,
+      if (existing != null || newCourseId != null)
+        'courseId': existing?.id ?? newCourseId,
+      if (newCourseId != null) 'createWithImage': true,
+      if (imagePath != null) ...{
+        'imagePath': imagePath,
+        'expectedImagePath': existing?.imagePath ?? '',
+      },
       'title': title.trim(),
       'reviewedPushTitle': reviewedPushTitle,
       'description': description.trim(),
@@ -39,9 +48,15 @@ class CoursesService {
       'isOpen': isOpen,
       'isVisible': isVisible,
     });
-    return Map<String, dynamic>.from(response.data as Map)['courseId']
-        as String;
+    final result = Map<String, dynamic>.from(response.data as Map);
+    if (imagePath != null && result['imagePath'] != imagePath) {
+      throw StateError('course-image-save-unconfirmed');
+    }
+    return result['courseId'] as String;
   }
+
+  static String newCourseId() =>
+      FirebaseFirestore.instance.collection('courses').doc().id;
 
   // Admin-only. Registration cleanup runs through a retryable server trigger.
   static Future<void> deleteCourse(String courseId) async {
@@ -119,7 +134,18 @@ class CoursesService {
       readRegistrationInbox('myCourseRegistrations', deviceKey);
 
   static String errorMessage(Object error) {
+    if (error is StateError &&
+        error.message == 'course-image-save-unconfirmed') {
+      return 'لم يؤكد الخادم حفظ تغيير الصورة. حدّث قائمة الدورات وحاول مجددًا.';
+    }
     if (error is FirebaseFunctionsException) {
+      if (error.code == 'aborted' && error.message == 'Course image changed.') {
+        return 'تغيّرت صورة الدورة. أعد فتح الدورة لتعديل أحدث نسخة.';
+      }
+      if (error.code == 'already-exists' &&
+          error.message == 'Course ID already used.') {
+        return 'تعذّر إنشاء الدورة. أعد فتح قائمة الدورات وتحقق من أحدث نسخة.';
+      }
       switch (error.code) {
         case 'already-exists':
           return 'هذا الشخص مسجل بالفعل في الدورة';

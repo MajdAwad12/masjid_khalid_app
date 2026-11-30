@@ -48,6 +48,25 @@ service firebase.storage {
       allow delete: if isAdmin();
     }
 
+    match /courses/{courseId}/images/{fileName} {
+      function course() {
+        return /databases/(default)/documents/courses/$(courseId);
+      }
+      function isAttached() {
+        return firestore.exists(course()) &&
+          firestore.get(course()).data.get('imagePath', '') ==
+            'courses/' + courseId + '/images/' + fileName;
+      }
+      allow get: if (isAttached() && firestore.get(course()).data.isVisible == true) || isAdmin();
+      allow create: if isAdmin()
+        && courseId.matches('[a-zA-Z0-9]{10,40}')
+        && fileName.matches('[a-f0-9]{32}[.](jpg|png|webp)')
+        && !firestore.exists(/databases/(default)/documents/security_deleted_courses/$(courseId))
+        && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if isAdmin() && !isAttached();
+    }
+
     match /homework/{homeworkId}/images/{fileName} {
       allow get: if isAdmin() ||
         (firestore.exists(/databases/(default)/documents/homework/$(homeworkId)) &&

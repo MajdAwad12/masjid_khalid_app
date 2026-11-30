@@ -236,14 +236,45 @@ function makeCourseFunctions({db, requireAdmin}) {
           const validated = parseCourse(data);
           const courseId = data.courseId == null ? null :
             requireCourseId(data.courseId);
+          const {imagePath, expectedImagePath} = data;
+          const createWithImage = data.createWithImage === true;
+          if (imagePath !== undefined) {
+            const owned = new RegExp(
+                `^courses/${courseId}/images/[a-f0-9]{32}\\.(jpg|png|webp)$`);
+            if (!courseId || typeof imagePath !== "string" ||
+                typeof expectedImagePath !== "string" ||
+                (imagePath !== "" && !owned.test(imagePath))) {
+              throw new HttpsError("invalid-argument", "Invalid course image.");
+            }
+            if (imagePath && !(await getStorage().bucket().file(imagePath)
+                .exists())[0]) {
+              throw new HttpsError("failed-precondition", "Image not found.");
+            }
+            validated.imagePath = imagePath;
+          }
+          if (createWithImage && (!imagePath || expectedImagePath !== "")) {
+            throw new HttpsError("invalid-argument", "Missing course image.");
+          }
           const ref = courseId ? db.collection("courses").doc(courseId) :
             db.collection("courses").doc();
           await db.runTransaction(async (tx) => {
             const snap = await tx.get(ref);
-            if (courseId && !snap.exists) {
+            // Only the original editor may replay an acknowledged creation.
+            if (createWithImage && snap.exists && (snap.get("createdBy") !==
+                adminUid || snap.get("imagePath") !== imagePath)) {
+              throw new HttpsError("already-exists", "Course ID already used.");
+            }
+            if (courseId && !snap.exists && (!createWithImage ||
+                (await tx.get(db.collection("security_deleted_courses")
+                    .doc(courseId))).exists)) {
               throw new HttpsError("not-found", "Course not found.");
             }
             if (snap.exists) {
+              const currentImage = snap.get("imagePath") || "";
+              if (imagePath !== undefined && currentImage !== imagePath &&
+                  currentImage !== expectedImagePath) {
+                throw new HttpsError("aborted", "Course image changed.");
+              }
               await checkCapacityChange(tx, snap, validated.capacity);
               tx.update(ref, {...validated, updatedBy: adminUid,
                 updatedAt: FieldValue.serverTimestamp()});
@@ -256,7 +287,8 @@ function makeCourseFunctions({db, requireAdmin}) {
                 createdBy: adminUid, updatedBy: adminUid});
             }
           });
-          return {courseId: ref.id};
+          return {courseId: ref.id,
+            ...(imagePath === undefined ? {} : {imagePath})};
         }),
 
     // Only admins may permanently remove a course. A transaction ensures
@@ -272,6 +304,9 @@ function makeCourseFunctions({db, requireAdmin}) {
             if (!course.exists) {
               throw new HttpsError("not-found", "Course not found.");
             }
+            // Fence preallocated upload IDs while asynchronous cleanup runs.
+            tx.set(db.collection("security_deleted_courses").doc(courseId),
+                {deleted: true});
             tx.delete(countsRef(db, "course", ref.id));
             tx.delete(ref);
           });

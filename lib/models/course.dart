@@ -4,6 +4,7 @@ class Course {
   final String id;
   final String title;
   final String description;
+  final String imagePath;
   final String teacher;
   final String location;
   final DateTime? startAt;
@@ -21,6 +22,7 @@ class Course {
     required this.id,
     required this.title,
     required this.description,
+    this.imagePath = '',
     required this.teacher,
     required this.location,
     required this.startAt,
@@ -41,10 +43,16 @@ class Course {
     final map = doc.data() ?? <String, dynamic>{};
     final rawStart = map['startAt'];
     final rawCapacity = map['capacity'];
+    final imagePath = map['imagePath'];
     return Course(
       id: doc.id,
       title: (map['title'] ?? '').toString(),
       description: (map['description'] ?? '').toString(),
+      imagePath: imagePath is String &&
+              imagePath.startsWith('courses/${doc.id}/images/') &&
+              imagePath.split('/').length == 4
+          ? imagePath
+          : '',
       teacher: (map['teacher'] ?? '').toString(),
       location: (map['location'] ?? '').toString(),
       startAt: rawStart is Timestamp ? rawStart.toDate().toLocal() : null,

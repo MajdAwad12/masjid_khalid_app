@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 
 import '../models/course.dart';
 import '../services/courses_service.dart';
 import '../widgets/app_theme.dart';
+import '../widgets/masjid_media.dart';
 import '../widgets/notification_title_review.dart';
 
 class CourseEditorDialog extends StatefulWidget {
@@ -27,6 +29,25 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
   late bool _isVisible;
   bool _saving = false;
   String? _reviewedPushTitle;
+  MosqueImageDraft? _image;
+  String? _newCourseId;
+  String? _uploadedPath;
+  bool _removeImage = false;
+
+  String get _originalPath => widget.existing?.imagePath ?? '';
+
+  Future<void> _pickImage() async {
+    try {
+      final image = await MosqueMedia.chooseImage();
+      if (image == null || !mounted) return;
+      setState(() {
+        _image = image;
+        _removeImage = false;
+      });
+    } catch (error) {
+      _notice(MosqueMedia.errorMessage(error));
+    }
+  }
 
   @override
   void initState() {
@@ -81,10 +102,21 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
   Future<void> _save() async {
     if (_saving || !_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
+    var uploading = false;
     try {
+      if (_image != null && _uploadedPath == null) {
+        uploading = true;
+        final id =
+            widget.existing?.id ??
+            (_newCourseId ??= CoursesService.newCourseId());
+        _uploadedPath = await MosqueMedia.upload('courses', id, _image!);
+        uploading = false;
+      }
       final rawCapacity = _capacity.text.trim();
       await CoursesService.saveCourse(
         existing: widget.existing,
+        newCourseId: _uploadedPath == null ? null : _newCourseId,
+        imagePath: _uploadedPath ?? (_removeImage ? '' : null),
         title: _title.text,
         reviewedPushTitle: _reviewedPushTitle,
         description: _description.text,
@@ -96,9 +128,31 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
         isOpen: _isOpen,
         isVisible: _isVisible,
       );
+      if ((_uploadedPath != null || _removeImage) && _originalPath.isNotEmpty) {
+        await MosqueMedia.deleteSafely(_originalPath);
+      }
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      _notice(CoursesService.errorMessage(error));
+      // A timeout may follow a committed save. Keep the upload for retry.
+      if (!uploading &&
+          _uploadedPath != null &&
+          error is FirebaseFunctionsException &&
+          const {
+            'aborted',
+            'invalid-argument',
+            'failed-precondition',
+            'not-found',
+            'already-exists',
+            'permission-denied',
+          }.contains(error.code)) {
+        await MosqueMedia.deleteSafely(_uploadedPath!);
+        _uploadedPath = null;
+      }
+      _notice(
+        uploading
+            ? MosqueMedia.errorMessage(error)
+            : CoursesService.errorMessage(error),
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -224,6 +278,44 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
                       label: const Text('إزالة الموعد'),
                     ),
                   ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _saving || _uploadedPath != null
+                      ? null
+                      : _pickImage,
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: Text(
+                    _image != null ||
+                            (!_removeImage && _originalPath.isNotEmpty)
+                        ? 'استبدال صورة الدورة'
+                        : 'إضافة صورة للدورة (اختياري)',
+                  ),
+                ),
+                if (_image != null ||
+                    (!_removeImage && _originalPath.isNotEmpty)) ...[
+                  const SizedBox(height: 10),
+                  if (_image != null)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        _image!.bytes,
+                        height: 150,
+                        fit: BoxFit.cover,
+                      ),
+                    )
+                  else
+                    MosqueStoredImage(path: _originalPath, height: 150),
+                  TextButton.icon(
+                    onPressed: _saving || _uploadedPath != null
+                        ? null
+                        : () => setState(() {
+                            _image = null;
+                            _removeImage = _originalPath.isNotEmpty;
+                          }),
+                    icon: const Icon(Icons.close_rounded),
+                    label: const Text('إزالة الصورة'),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   initialValue: _registrationMode,

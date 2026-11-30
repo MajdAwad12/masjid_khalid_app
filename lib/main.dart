@@ -313,20 +313,6 @@ class HomePage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Center(
-                      child: Text(
-                        'بسم الله الرحمن الرحيم',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 15,
-                          color: AppColors.gold,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-
-                    const SizedBox(height: 10),
-
                     const MosqueImageHero(),
 
                     const SizedBox(height: 12),
@@ -374,10 +360,11 @@ class MosqueImageHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final imageSize = (screenWidth * 0.68).clamp(210.0, 270.0);
+    final imageSize = (screenWidth * 0.16).clamp(44.0, 72.0);
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+    return Row(
+      textDirection: TextDirection.ltr,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Image.asset(
           'assets/images/mosque_home.png',
@@ -387,7 +374,18 @@ class MosqueImageHero extends StatelessWidget {
           filterQuality: FilterQuality.high,
           semanticLabel: 'شعار مسجد خالد بن الوليد',
         ),
-        const SizedBox(height: 8),
+        const Expanded(
+          child: Text(
+            'بسم الله الرحمن الرحيم',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              color: AppColors.gold,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        SizedBox(width: imageSize),
       ],
     );
   }
