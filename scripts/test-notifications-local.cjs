@@ -337,7 +337,7 @@ async function testPublic(){
     const sends=delivered.slice(start);
     assert.deepEqual(sends.map(m=>m.token).sort(), ['silent','deleted'].includes(mode)?[]:[tokens[2],tokens[3],tokens[4]].sort(),mode);
     for (const message of sends) {
-      assert.deepEqual(message.notification,{title:'إعلان جديد من المسجد:',
+      assert.deepEqual(message.notification,{title:'إعلان جديد من المسجد',
         body:['reviewed','restored'].includes(mode)?record.title:'افتح التطبيق للاطلاع على التفاصيل.'});
       assert.deepEqual(message.data,{type:'new_public_item',section:'1',kind:'announcements'});
     }
@@ -352,7 +352,7 @@ async function testPublic(){
     assert.ok(!db.table('security_public_notification_deliveries').has(kind+'_'+delayed.params.itemId));
   }
   for(const [name,kind,subtype,heading,section] of [
-    ['notifyNewAnnouncement','announcements',null,'إعلان جديد من المسجد:','1'],
+    ['notifyNewAnnouncement','announcements',null,'إعلان جديد من المسجد','1'],
     ['notifyNewAnnouncement','announcements','recordedLesson','درس مسجّل جديد','1'],
     ['notifyNewCourse','courses',null,'📚 دورة جديدة في المسجد','2'],
     ['notifyNewActivity','activities','activity','نشاط جديد في المسجد','3'],

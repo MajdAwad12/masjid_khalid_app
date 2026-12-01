@@ -16,6 +16,7 @@ import 'services/course_notifications_service.dart';
 import 'services/public_notifications_service.dart';
 import 'widgets/app_theme.dart';
 import 'widgets/editable_spiritual_card.dart';
+import 'widgets/prayer_times_card.dart';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -342,6 +343,8 @@ class HomePage extends StatelessWidget {
 
                     const SizedBox(height: 22),
                     EditableSpiritualCard(isAdmin: isAdmin),
+                    const SizedBox(height: 14),
+                    const PrayerTimesCard(),
                   ],
                 ),
               ),

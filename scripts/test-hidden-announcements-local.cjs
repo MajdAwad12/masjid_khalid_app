@@ -64,7 +64,7 @@ async function run() {
   assert.equal((await fetch(docs + publicNews.path)).status, 200);
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].notification, {
-    title: 'إعلان جديد من المسجد:', body: published.get('title'),
+    title: 'إعلان جديد من المسجد', body: published.get('title'),
   });
   assert.deepEqual(messages[0].data, {type: 'new_public_item', section: '1', kind: 'announcements'});
   console.log('PASS visible creation sends the exact saved title once across replay and edit');
@@ -101,7 +101,7 @@ async function run() {
     await handlers.notifyHiddenAnnouncement.run(event);
     assert.equal(messages.length, start + 1);
     assert.deepEqual(messages[start].notification, {
-      title:'إعلان جديد من المسجد:',body:reviewed ? data.title : 'افتح التطبيق للاطلاع على التفاصيل.',
+      title:'إعلان جديد من المسجد',body:reviewed ? data.title : 'افتح التطبيق للاطلاع على التفاصيل.',
     });
     assert.deepEqual(messages[start].data, {type:'new_public_item',section:'1',kind:'announcements'});
     await move(false);
@@ -131,7 +131,7 @@ async function run() {
   await handlers.notifyNewAnnouncement.run(delayed);
   assert.equal(messages.length, start+1);
   assert.deepEqual(messages[start].notification,
-    {title:'إعلان جديد من المسجد:',body:atCreation.get('title')});
+    {title:'إعلان جديد من المسجد',body:atCreation.get('title')});
   assert.equal((await fetch(docs+hiddenCopy.ref.path)).status,403);
 
   const installs=db.collection('security_public_installations');
@@ -161,7 +161,7 @@ async function run() {
   const reminders=messages.slice(beforeSend);
   assert.deepEqual(reminders.map(m=>m.token).sort(),['emulator-only','second-device']);
   for(const m of reminders) {
-    assert.deepEqual(m.notification,{title:'تذكير:',body:request.description});
+    assert.deepEqual(m.notification,{title:'تذكير',body:request.description});
     assert.deepEqual(m.data,{type:'public_reminder'});
   }
   assert.deepEqual(await collections(),beforeCollections);

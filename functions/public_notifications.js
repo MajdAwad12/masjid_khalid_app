@@ -14,7 +14,7 @@ const DELIVERY_COLLECTION = "security_public_notification_deliveries";
 const kinds = {
   announcements: {
     functionName: "notifyNewAnnouncement",
-    title: "إعلان جديد من المسجد:",
+    title: "إعلان جديد من المسجد",
     section: "1",
   },
   courses: {
@@ -331,7 +331,7 @@ async function sendReminder(db, requireAdmin, req) {
     return now;
   });
   const prepareMessage = (tx, token) => ({
-    token, notification: {title: "تذكير:", body: description},
+    token, notification: {title: "تذكير", body: description},
     data: {type: "public_reminder"}, android: {priority: "high"},
     apns: {payload: {aps: {sound: "default"}}},
   });

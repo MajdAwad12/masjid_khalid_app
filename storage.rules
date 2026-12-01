@@ -87,6 +87,11 @@ service firebase.storage {
       allow delete: if isAdmin();
     }
 
+    // The mosque publishes this single timetable through privileged Storage tooling.
+    match /prayer-times/{fileName} {
+      allow get: if fileName == 'timetable.csv';
+    }
+
     // All other Storage files are inaccessible through client SDKs.
     match /{allPaths=**} {
       allow read, write: if false;
