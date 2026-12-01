@@ -209,8 +209,8 @@ workflows:
       - ios/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved
       - ios/Podfile.lock
 
-  ios-upload-existing-build-3:
-    name: Upload signed iOS 1.0.0 (3) to App Store Connect
+  ios-upload-existing-build-5:
+    name: Upload signed iOS 1.0.1 (5) to App Store Connect
     instance_type: mac_mini_m2
     integrations:
       app_store_connect: Masjid iOS
@@ -222,14 +222,15 @@ workflows:
       - name: Verify the original IPA before upload
         script: |
           set -eu
-          : "${SIGNED_IPA_URL:?Set the secure IPA download URL in ios_upload_only}"
+          set +x
+          : "${SIGNED_IPA_URL_BUILD_5:?Set the secure build 5 artifact URL in ios_upload_only}"
           ipa=build/ios/ipa/Runner.ipa
           mkdir -p build/ios/ipa
           curl --fail --silent --location --proto '=https' --proto-redir '=https' \
-            --output "$ipa" -- "$SIGNED_IPA_URL" || { echo 'IPA download failed.' >&2; exit 1; }
-          expected=a6025f7f4b0e7b265d98eb4bf0dec46b36356e6bc4385adb11a096375cb8b69d
+            --output "$ipa" -- "$SIGNED_IPA_URL_BUILD_5" || { echo 'IPA download failed.' >&2; exit 1; }
+          expected=f53c2a6f23afa3ce11e8ede1fd1ead22fe5a74bc656c6955a19d342f0c8b543c
           printf '%s  %s\n' "$expected" "$ipa" | shasum -a 256 -c -
-          python3 scripts/ios_release.py verify 3
+          python3 scripts/ios_release.py verify 5
           mkdir -p build/verified-upload
           mv "$ipa" build/verified-upload/Runner.ipa
     artifacts:
