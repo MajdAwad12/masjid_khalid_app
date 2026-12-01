@@ -117,15 +117,21 @@ def verify_ipa(version, build_number):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "prepare", "verify"])
-    parser.add_argument("build_number")
+    parser.add_argument("action", choices=["release-number", "check", "prepare", "verify"])
+    parser.add_argument("build_number", nargs="?")
     parser.add_argument("config_output", type=Path, nargs="?")
     args = parser.parse_args()
-    require(re.fullmatch(r"[1-9][0-9]*", args.build_number), "Use a positive integer iOS build number.")
-    require((args.action == "prepare") == bool(args.config_output), "Only prepare takes an output file.")
-    version = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+\s*$",
+    version = re.search(r"^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)\s*$",
                         Path("pubspec.yaml").read_text(encoding="utf-8"), re.M)
     require(version, "Expected a Flutter marketing version and build number in pubspec.yaml.")
+    if args.action == "release-number":
+        require(not args.build_number and not args.config_output, "release-number reads pubspec.yaml.")
+        require(tuple(map(int, version[1].split("."))) > (1, 0, 0) and int(version[2]) > 4,
+                "Set the new store-confirmed version and build number in pubspec.yaml first.")
+        print(version[2])
+        return
+    require(re.fullmatch(r"[1-9][0-9]*", args.build_number or ""), "Use a positive integer iOS build number.")
+    require((args.action == "prepare") == bool(args.config_output), "Only prepare takes an output file.")
     check_firebase()
     if args.action == "verify":
         verify_ipa(version[1], args.build_number)

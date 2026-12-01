@@ -95,16 +95,11 @@ workflows:
       - build/ios/shorebird_unsigned/*.zip
       - /tmp/xcodebuild_logs/*.log
 
-  # Started manually. Uploads the verified Shorebird IPA for internal TestFlight testing.
+  # Run manually after confirming the manifest version in both store consoles.
   ios-shorebird-app-store:
     name: Mosque iOS Shorebird - signed App Store IPA
     instance_type: mac_mini_m2
     max_build_duration: 120
-    inputs:
-      build_number:
-        description: Next unused iOS build number for this version in Apple and Shorebird
-        type: number
-        default: 4
     integrations:
       app_store_connect: Masjid iOS
     environment:
@@ -115,25 +110,25 @@ workflows:
         bundle_identifier: com.masjidkhalidbinwaleed.masjidKhalidApp
       groups:
         - shorebird
-        - ios_store
     scripts:
       - name: Check release inputs and restore locked packages
         script: |
           set -eu
           : "${SHOREBIRD_TOKEN:?Configure the shorebird environment group}"
-          python3 scripts/ios_release.py check '${{ inputs.build_number }}'
+          number="$(python3 scripts/ios_release.py release-number)"
+          echo "STORE_BUILD_NUMBER=$number" >> "$CM_ENV"
+          IOS_STORE_CONFIG_JSON="$(cat PRODUCTION/config/public-store.json)" python3 scripts/ios_release.py check "$number"
           flutter pub get --enforce-lockfile
       - name: Apply App Store signing profile
         script: |
-          xcode-project use-profiles --custom-export-options='{"destination":"export","manageAppVersionAndBuildNumber":false}'
+          xcode-project use-profiles --custom-export-options='{"destination":"export","manageAppVersionAndBuildNumber":false,"testFlightInternalTestingOnly":false}'
       - name: Build signed Shorebird base
         script: |
           set -eu
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          build_number='${{ inputs.build_number }}'
-          version="$(python3 scripts/ios_release.py prepare "$build_number" "$work/store-config.json")"
-          unset IOS_STORE_CONFIG_JSON
+          build_number="$STORE_BUILD_NUMBER"
+          version="$(IOS_STORE_CONFIG_JSON="$(cat PRODUCTION/config/public-store.json)" python3 scripts/ios_release.py prepare "$build_number" "$work/store-config.json")"
           git clone --quiet --depth 1 --branch v1.6.149 https://github.com/shorebirdtech/shorebird.git "$work/shorebird"
           "$work/shorebird/bin/shorebird" release ios --flutter-version=3.50.0 \
             --build-name="$version" --build-number="$build_number" \
@@ -142,7 +137,7 @@ workflows:
       - name: Validate exported IPA and collect release artifacts
         script: |
           set -eu
-          python3 scripts/ios_release.py verify '${{ inputs.build_number }}'
+          python3 scripts/ios_release.py verify "$STORE_BUILD_NUMBER"
           archive=build/ios/archive/Runner.xcarchive
           test -d "$archive/dSYMs/Runner.app.dSYM"
           out="$(mktemp -d build/ios/release-artifacts.XXXXXX)"
@@ -155,11 +150,6 @@ workflows:
       - build/ios/verified/Runner.ipa
       - build/ios/verified/Runner.xcarchive.zip
       - build/ios/verified/SHA256SUMS
-    publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: false  # External beta review. Internal testing only needs the upload.
-        submit_to_app_store: false
 
   ios-shorebird-notification-patch:
     name: Stage iOS notification patch for 1.0.0+4

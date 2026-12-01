@@ -88,7 +88,7 @@ class MasjidApp extends StatelessWidget {
       builder: (context, selectedTheme, child) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'مسجد خالد بن الوليد',
+          title: 'مسجد خالد',
           locale: const Locale('ar'),
           supportedLocales: const [Locale('ar')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
