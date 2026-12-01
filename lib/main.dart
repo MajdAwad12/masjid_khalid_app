@@ -5,6 +5,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth/auth_gate.dart';
+import 'models/umm_al_qura.dart' show hijriDateLicense;
 import 'services/theme_controller.dart';
 import 'firebase_options.dart';
 import 'screens/account_settings_page.dart';
@@ -22,13 +23,21 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart'
-    show kDebugMode, defaultTargetPlatform, TargetPlatform;
+    show
+        kDebugMode,
+        defaultTargetPlatform,
+        TargetPlatform,
+        LicenseEntryWithLineBreaks,
+        LicenseRegistry;
 
 // Keep existing screens that import main.dart for AppColors working.
 export 'widgets/app_theme.dart' show AppColors;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield const LicenseEntryWithLineBreaks(['hijridate'], hijriDateLicense);
+  });
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
@@ -63,16 +72,10 @@ Future<void> main() async {
   unawaited(PublicNotificationsService.instance.initialize());
 }
 
-// Replace with verified mosque contact information.
-const String supportManagerName = String.fromEnvironment(
-  'SUPPORT_MANAGER_NAME',
-  defaultValue: 'يُضاف اسم المسؤول لاحقًا',
+const String privacyPolicyUrl = String.fromEnvironment(
+  'PRIVACY_POLICY_URL',
+  defaultValue: 'https://masjid-khalid-legal.web.app/privacy',
 );
-const String supportManagerPhone = String.fromEnvironment(
-  'SUPPORT_MANAGER_PHONE',
-  defaultValue: 'يُضاف رقم الهاتف لاحقًا',
-);
-const String privacyPolicyUrl = String.fromEnvironment('PRIVACY_POLICY_URL');
 
 // Application entry point.
 class MasjidApp extends StatelessWidget {
@@ -155,8 +158,6 @@ class _MainScreenState extends State<MainScreen> {
 
       AccountSettingsPage(
         isAdmin: widget.isAdmin,
-        managerName: supportManagerName,
-        managerPhone: supportManagerPhone,
         privacyUrl: privacyPolicyUrl,
       ),
     ];
@@ -314,7 +315,15 @@ class HomePage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const MosqueImageHero(),
+                    const Text(
+                      'بسم الله الرحمن الرحيم',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: AppColors.gold,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
 
                     const SizedBox(height: 12),
 
@@ -352,44 +361,6 @@ class HomePage extends StatelessWidget {
           ),
         );
       },
-    );
-  }
-}
-
-// Mosque image displayed on the home page.
-class MosqueImageHero extends StatelessWidget {
-  const MosqueImageHero({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final imageSize = (screenWidth * 0.16).clamp(44.0, 72.0);
-
-    return Row(
-      textDirection: TextDirection.ltr,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Image.asset(
-          'assets/images/mosque_home.png',
-          width: imageSize,
-          height: imageSize,
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.high,
-          semanticLabel: 'شعار مسجد خالد بن الوليد',
-        ),
-        const Expanded(
-          child: Text(
-            'بسم الله الرحمن الرحيم',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 15,
-              color: AppColors.gold,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        SizedBox(width: imageSize),
-      ],
     );
   }
 }

@@ -30,15 +30,11 @@ Future<void> _signOut(BuildContext context) async {
 // Settings for every visitor, with additional controls for authenticated admins.
 class AccountSettingsPage extends StatelessWidget {
   final bool isAdmin;
-  final String managerName;
-  final String managerPhone;
   final String privacyUrl;
 
   const AccountSettingsPage({
     super.key,
     required this.isAdmin,
-    required this.managerName,
-    required this.managerPhone,
     this.privacyUrl = '',
   });
 
@@ -61,11 +57,7 @@ class AccountSettingsPage extends StatelessWidget {
                     Icons.support_agent_outlined,
                   ),
                   const SizedBox(height: 10),
-                  SupportContactCard(
-                    isAdmin: isAdmin,
-                    fallbackName: managerName,
-                    fallbackPhone: managerPhone,
-                  ),
+                  SupportContactCard(isAdmin: isAdmin),
                   for (final privacy in [true, false]) ...[
                     const SizedBox(height: 12),
                     MosqueCardShell(
@@ -84,7 +76,6 @@ class AccountSettingsPage extends StatelessWidget {
                           MaterialPageRoute<void>(
                             builder: (_) => LegalPage(
                               privacy: privacy,
-                              contact: '$managerName · $managerPhone',
                               webUrl: privacy ? privacyUrl : '',
                             ),
                           ),

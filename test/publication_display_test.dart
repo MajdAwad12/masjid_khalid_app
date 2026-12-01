@@ -17,6 +17,7 @@ import 'package:masjid_khalid_app/screens/course_editor_dialog.dart';
 import 'package:masjid_khalid_app/screens/announcements_page.dart';
 import 'package:masjid_khalid_app/screens/homework_page.dart';
 import 'package:masjid_khalid_app/widgets/masjid_media.dart';
+import 'package:masjid_khalid_app/widgets/prayer_times_card.dart';
 import 'package:material_ui/material_ui.dart';
 // ignore: depend_on_referenced_packages
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
@@ -326,7 +327,7 @@ void main() {
     });
   }
 
-  testWidgets('RTL home logo stays top-left and a long verse wraps and scrolls', (
+  testWidgets('RTL home centers the emblem below the full verse', (
     tester,
   ) async {
     final body = List.filled(20, 'رسالة الصفحة الرئيسية').join(' ');
@@ -370,9 +371,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       final logo = find.byType(Image);
+      final card = find.byType(PrayerTimesCard);
+      expect(logo, findsOneWidget);
+      expect(find.descendant(of: card, matching: logo), findsOneWidget);
+      expect(tester.getCenter(logo).dx, closeTo(tester.getCenter(card).dx, .1));
       expect(
-        tester.getTopLeft(logo),
-        tester.getTopLeft(find.byType(MosqueImageHero)),
+        tester.getBottomLeft(logo).dy,
+        lessThan(tester.getTopLeft(find.text('مواقيت الصلاة')).dy),
+      );
+      expect(
+        tester.getTopLeft(logo).dy,
+        greaterThan(tester.getBottomLeft(find.text('المصدر')).dy),
       );
       expect(tester.getSize(logo).width, lessThanOrEqualTo(72));
       final verse = find.text(body);

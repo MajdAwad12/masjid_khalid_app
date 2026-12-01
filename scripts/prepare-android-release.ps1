@@ -6,15 +6,7 @@ function Require-Env($Name) {
   if ([string]::IsNullOrWhiteSpace($value)) { throw "Missing environment variable: $Name" }
   return $value.Trim()
 }
-$managerName = Require-Env 'SUPPORT_MANAGER_NAME'
-$managerPhone = Require-Env 'SUPPORT_MANAGER_PHONE'
 $privacyUrl = Require-Env 'PRIVACY_POLICY_URL'
-if ($managerName.Contains('لاحقًا') -or $managerPhone.Contains('لاحقًا')) {
-  throw 'Replace temporary support contacts with real contact details.'
-}
-if (($managerPhone -replace '\D','').Length -lt 8) {
-  throw 'SUPPORT_MANAGER_PHONE must contain a valid telephone number.'
-}
 if ($privacyUrl -notmatch '^https://[^/]+') {
   throw 'PRIVACY_POLICY_URL must be a real HTTPS policy URL.'
 }
@@ -34,6 +26,6 @@ flutter analyze
 if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed.' }
 flutter test
 if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
-flutter build appbundle --release --dart-define="SUPPORT_MANAGER_NAME=$managerName" --dart-define="SUPPORT_MANAGER_PHONE=$managerPhone" --dart-define="PRIVACY_POLICY_URL=$privacyUrl"
+flutter build appbundle --release --dart-define="PRIVACY_POLICY_URL=$privacyUrl"
 if ($LASTEXITCODE -ne 0) { throw 'Android release build failed.' }
 Write-Host 'Release AAB built. Check Google Play pre-launch tests and physical devices before submission.'

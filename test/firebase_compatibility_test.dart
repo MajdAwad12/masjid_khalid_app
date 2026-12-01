@@ -361,8 +361,9 @@ void main() {
   }
 
   testWidgets(
-    'Support falls back with old rules and allows first edit after access is granted',
+    'Support shows only published fields and allows first edit after access is granted',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       final reference = _SupportReference();
       final database = _SupportDatabase(reference);
       addTearDown(() => reference.events.close());
@@ -371,18 +372,21 @@ void main() {
           body: SupportContactCard(
             firestore: database,
             isAdmin: admin,
-            fallbackName: 'مسؤول الدعم',
-            fallbackPhone: '000000000',
           ),
         ),
       );
+      await tester.pumpWidget(card(false));
+      reference.events.add(_ContactSnapshot({'name': 'Retired contact'}, cached: true));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Retired contact'), findsNothing);
       await tester.pumpWidget(card(true));
       reference.events.addError(
         FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
       );
       await reference.events.close();
       await tester.pumpAndSettle();
-      expect(find.textContaining('مسؤول الدعم'), findsOneWidget);
+      expect(find.textContaining('اسم المسؤول:'), findsNothing);
+      expect(find.textContaining('رقم الهاتف:'), findsNothing);
       expect(find.text('تعديل'), findsNothing);
       await tester.tap(find.text('إعادة المحاولة'));
       await tester.pump();
@@ -401,6 +405,22 @@ void main() {
       await tester.pumpWidget(card(false));
       expect(find.textContaining('0501234567'), findsOneWidget);
       expect(find.text('تعديل'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(card(false));
+      reference.events.add(_ContactSnapshot({'phone': '0501234567'}, cached: true));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0501234567'), findsOneWidget);
+      for (final contact in [
+        {'phone': '0501234567'},
+        {'name': 'الدعم'},
+        {'name': '', 'phone': ''},
+        <String, String>{},
+      ]) {
+        reference.events.add(_ContactSnapshot(contact));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('اسم المسؤول:'), (contact['name'] ?? '').isEmpty ? findsNothing : findsOneWidget);
+        expect(find.textContaining('رقم الهاتف:'), (contact['phone'] ?? '').isEmpty ? findsNothing : findsOneWidget);
+      }
       expect(tester.takeException(), isNull);
     },
   );

@@ -35,11 +35,11 @@ def store_config():
     require(isinstance(config, dict) and set(config) == PUBLIC_FIELDS,
             "Store JSON must contain exactly the four documented public fields.")
     for key, value in config.items():
-        require(isinstance(value, str) and value.strip(), f"Missing public value for {key}.")
+        require(isinstance(value, str), f"Invalid public value for {key}.")
         config[key] = value.strip()
     require(config["SUPPORT_MANAGER_NAME"].casefold() not in {"placeholder", "todo", "يُضاف اسم المسؤول لاحقًا"},
             "Use the approved public operator name.")
-    require(re.fullmatch(r"[+\d][\d ()-]{6,24}", config["SUPPORT_MANAGER_PHONE"]),
+    require(not config["SUPPORT_MANAGER_PHONE"] or re.fullmatch(r"[+\d][\d ()-]{6,24}", config["SUPPORT_MANAGER_PHONE"]),
             "Invalid public support phone.")
     require(re.fullmatch(r'[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+', config["SUPPORT_EMAIL"]),
             "Invalid public support email.")

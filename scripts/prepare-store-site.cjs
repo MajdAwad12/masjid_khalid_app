@@ -4,13 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const project = path.resolve(__dirname, '..');
 const config = JSON.parse(fs.readFileSync(path.join(project, 'store-config.json'), 'utf8').replace(/^\uFEFF/, ''));
-const name = config.SUPPORT_MANAGER_NAME?.trim();
-const phone = config.SUPPORT_MANAGER_PHONE?.trim();
-const email = config.SUPPORT_EMAIL?.trim();
-if (!name || !/^[+\d][\d ()-]{6,24}$/.test(phone ?? '') ||
-    !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email ?? '')) {
-  throw new Error('Enter the approved public operator name, telephone and support email in store-config.json.');
-}
 const policy = new URL(config.PRIVACY_POLICY_URL);
 if (policy.protocol !== 'https:' || policy.pathname !== '/privacy' || policy.search || policy.hash ||
     policy.username || policy.password || /(^|\.)(localhost|example|invalid|test|example\.com|example\.org)$/.test(policy.hostname)) {
@@ -21,6 +14,9 @@ const escape = text => text.replace(/[&<>"']/g, ch => ({
 })[ch]);
 // Publish the same offline notice delivered by the Flutter patch.
 const privacySource = fs.readFileSync(path.join(project, 'lib/privacy_notice_ar.dart'), 'utf8');
+const mailbox = /^const String publicSupportMailbox = '([^'\s<>@]+@[a-z0-9.-]+\.[a-z]{2,})';\s*$/m.exec(privacySource);
+if (!mailbox) throw new Error('Missing public support mailbox in the shared legal notice.');
+const email = mailbox[1];
 const privacy = /^const String privacyNoticeAr = r'''\r?\n([\s\S]+?)\r?\n''';\s*$/m.exec(privacySource);
 if (!privacy) throw new Error('Expected a single raw privacyNoticeAr literal.');
 const terms = /^const String termsNoticeAr = r'''\r?\n([\s\S]+?)\r?\n''';\s*$/m.exec(privacySource);
@@ -36,10 +32,11 @@ fs.mkdirSync(directory, {recursive: true});
 for (const [slug, [title, body]] of Object.entries(pages)) {
   const paragraphs = body.trim().split(/\r?\n\s*\r?\n/).map(p => '<p>' + escape(p) + '</p>').join('\n');
   const links = Object.entries(pages).map(([key, [label]]) => '<a href="/' + key + '">' + label + '</a>').join(' · ');
+  const emailLink = `<a dir="ltr" href="mailto:${escape(email)}">${escape(email)}</a>`;
   const html = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} | مسجد خالد بن الوليد</title><style>body{max-width:44rem;margin:4rem auto;padding:0 1.3rem;background:#faf8f2;color:#222d27;font:1.15rem/1.85 system-ui}nav{margin:2rem 0}a{color:#175545}address{font-style:normal}h1{line-height:1.35}</style>
 <header>مسجد خالد بن الوليد</header><main><h1>${title}</h1>${paragraphs}
-<address>${escape(name)}<br><a dir="ltr" href="mailto:${escape(email)}">${escape(email)}</a><br><a dir="ltr" href="tel:${phone.replace(/[^+\d]/g, '')}">${escape(phone)}</a></address></main><nav>${links}</nav></html>`;
+<address>${emailLink}</address></main><nav>${links}</nav></html>`;
   fs.writeFileSync(path.join(directory, slug + '.html'), html);
   if (slug === 'support') fs.writeFileSync(path.join(directory, 'index.html'), html);
 }

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../privacy_notice_ar.dart';
@@ -7,12 +8,10 @@ class LegalPage extends StatefulWidget {
   const LegalPage({
     super.key,
     required this.privacy,
-    required this.contact,
     this.webUrl = '',
   });
 
   final bool privacy;
-  final String contact;
   final String webUrl;
 
   @override
@@ -42,8 +41,34 @@ class _LegalPageState extends State<LegalPage> {
                 style: const TextStyle(height: 1.65),
               ),
             ),
-            const SizedBox(height: 16),
-            SelectableText(widget.contact),
+            TextButton(
+              onPressed: () async {
+                try {
+                  if (await launchUrl(
+                    Uri(scheme: 'mailto', path: publicSupportMailbox),
+                    mode: LaunchMode.externalApplication,
+                  )) {
+                    return;
+                  }
+                } catch (_) {
+                  // Offer a copy action when no email app is available.
+                }
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: const Text('تعذر فتح تطبيق البريد'),
+                      action: SnackBarAction(
+                        label: 'نسخ البريد',
+                        onPressed: () => Clipboard.setData(
+                          const ClipboardData(text: publicSupportMailbox),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+              },
+              child: const Text(publicSupportMailbox, textDirection: TextDirection.ltr),
+            ),
             if (url != null && url.isScheme('https') && url.host.isNotEmpty)
               TextButton.icon(
                 icon: const Icon(Icons.open_in_new),

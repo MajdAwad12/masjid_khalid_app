@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'masjid_section_style.dart';
 
@@ -13,15 +14,8 @@ String normalizedSupportPhone(String value) {
 }
 
 class SupportContactCard extends StatefulWidget {
-  const SupportContactCard({
-    super.key,
-    required this.isAdmin,
-    required this.fallbackName,
-    required this.fallbackPhone,
-    this.firestore,
-  });
+  const SupportContactCard({super.key, required this.isAdmin, this.firestore});
   final bool isAdmin;
-  final String fallbackName, fallbackPhone;
   final FirebaseFirestore? firestore;
   @override
   State<SupportContactCard> createState() => _SupportContactCardState();
@@ -31,24 +25,54 @@ class _SupportContactCardState extends State<SupportContactCard> {
   late final ref = (widget.firestore ?? FirebaseFirestore.instance).doc(
     'app_settings/support',
   );
-  late var updates = ref.snapshots(includeMetadataChanges: true);
+  late var updates = _publicUpdates();
+
+  // An upgraded installation can still have a retired contact in Firestore's
+  // offline cache. Trust that cache again after its first server refresh.
+  static const _refreshedKey = 'public_support_refreshed_v1';
+  bool refreshed = false;
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>?> _publicUpdates() {
+    return ref.snapshots(includeMetadataChanges: true).asyncMap((doc) async {
+      if (doc.metadata.hasPendingWrites) return null;
+      if (!refreshed) {
+        final fromServer = !doc.metadata.isFromCache;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          if (fromServer) {
+            await prefs.setBool(_refreshedKey, true);
+          }
+          refreshed = fromServer || prefs.getBool(_refreshedKey) == true;
+        } catch (_) {
+          refreshed = fromServer;
+        }
+      }
+      return refreshed ? doc : null;
+    });
+  }
   @override
   Widget build(
     BuildContext context,
-  ) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+  ) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>?>(
     stream: updates,
     builder: (context, snapshot) {
       final data = snapshot.data?.data();
       final storedName = data?['name'];
       final storedPhone = data?['phone'];
-      final name = storedName is String ? storedName : widget.fallbackName;
-      final phone = storedPhone is String ? storedPhone : widget.fallbackPhone;
+      final name = storedName is String ? storedName.trim() : '';
+      final phone = storedPhone is String ? storedPhone.trim() : '';
       // A server snapshot also confirms access when the document is absent.
       final canEdit =
           widget.isAdmin && snapshot.data?.metadata.isFromCache == false;
       final denied =
           snapshot.error is FirebaseException &&
           (snapshot.error as FirebaseException).code == 'permission-denied';
+      if (!widget.isAdmin &&
+          name.isEmpty &&
+          phone.isEmpty &&
+          (!snapshot.hasError || denied)) {
+        return const SizedBox.shrink();
+      }
       return MosqueCardShell(
         accent: MosquePalette.amber,
         child: Padding(
@@ -59,13 +83,16 @@ class _SupportContactCardState extends State<SupportContactCard> {
               const Text(
                 'لأي استفسار أو مشكلة تقنية، يمكنك التواصل مع مسؤول المسجد.',
               ),
-              const SizedBox(height: 14),
-              Text(
-                'اسم المسؤول: $name',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 7),
-              Text('رقم الهاتف: \u2066$phone\u2069'),
+              if (name.isNotEmpty || phone.isNotEmpty)
+                const SizedBox(height: 14),
+              if (name.isNotEmpty)
+                Text(
+                  'اسم المسؤول: $name',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              if (name.isNotEmpty && phone.isNotEmpty)
+                const SizedBox(height: 7),
+              if (phone.isNotEmpty) Text('رقم الهاتف: \u2066$phone\u2069'),
               if (snapshot.connectionState == ConnectionState.waiting)
                 const LinearProgressIndicator(),
               if (snapshot.hasError && !denied)
@@ -73,7 +100,7 @@ class _SupportContactCardState extends State<SupportContactCard> {
               if (snapshot.hasError && (widget.isAdmin || !denied))
                 TextButton(
                   onPressed: () => setState(() {
-                    updates = ref.snapshots(includeMetadataChanges: true);
+                    updates = _publicUpdates();
                   }),
                   child: const Text('إعادة المحاولة'),
                 ),
@@ -86,12 +113,8 @@ class _SupportContactCardState extends State<SupportContactCard> {
                       context: context,
                       barrierDismissible: false,
                       builder: (_) => SupportContactEditor(
-                        name: name == 'يُضاف اسم المسؤول لاحقًا' ? '' : name,
-                        phone:
-                            RegExp(r'^\+?[0-9]{7,15}$')
-                                .hasMatch(normalizedSupportPhone(phone))
-                            ? phone
-                            : '',
+                        name: name,
+                        phone: phone,
                         save: (name, phone) =>
                             ref.firestore.runTransaction((tx) async {
                               final current = (await tx.get(ref)).data();
@@ -145,7 +168,7 @@ class _SupportContactEditorState extends State<SupportContactEditor> {
       errorMessage = null;
     });
     try {
-      await widget.save(name.trim(), normalizedSupportPhone(phone));
+      await widget.save(name.trim(), normalizedSupportPhone(phone.trim()));
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
       if (mounted) {
@@ -183,7 +206,6 @@ class _SupportContactEditorState extends State<SupportContactEditor> {
                   decoration: const InputDecoration(labelText: 'اسم المسؤول'),
                   validator: (value) {
                     final trimmed = (value ?? '').trim();
-                    if (trimmed.isEmpty) return 'أدخل اسم المسؤول';
                     if (trimmed.runes.length > 80 ||
                         RegExp(r'[\p{C}]', unicode: true).hasMatch(trimmed)) {
                       return 'أدخل اسمًا صالحًا بحد أقصى ٨٠ حرفًا';
@@ -199,8 +221,9 @@ class _SupportContactEditorState extends State<SupportContactEditor> {
                   keyboardType: TextInputType.phone,
                   decoration: const InputDecoration(labelText: 'رقم الهاتف'),
                   validator: (v) =>
-                      RegExp(r'^\+?[0-9]{7,15}$')
-                          .hasMatch(normalizedSupportPhone(v ?? ''))
+                      (v ?? '').trim().isEmpty ||
+                          RegExp(r'^\+?[0-9]{7,15}$')
+                              .hasMatch(normalizedSupportPhone(v ?? ''))
                       ? null
                       : 'أدخل رقم هاتف صحيحًا',
                   onChanged: (v) => phone = v,

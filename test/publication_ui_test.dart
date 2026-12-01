@@ -124,7 +124,7 @@ void main() {
   });
 
   testWidgets(
-    'Contact editor rejects blank data, normalizes digits and recovers from write failure',
+    'Contact editor accepts any combination, validates nonempty numbers and recovers from write failure',
     (tester) async {
       final saves = <List<String>>[];
       await tester.pumpWidget(
@@ -141,16 +141,28 @@ void main() {
       );
       await tester.tap(find.text('حفظ'));
       await tester.pump();
-      expect(saves, isEmpty);
+      expect(saves, [['', '']]);
       await tester.enterText(
         find.byType(TextFormField).first,
         ' مسؤول تجريبي ',
       );
+      await tester.tap(find.text('حفظ'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).last, 'invalid');
+      await tester.tap(find.text('حفظ'));
+      await tester.pumpAndSettle();
+      expect(find.text('أدخل رقم هاتف صحيحًا'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).last, '٠٥٠ ١٢٣ ٤٥٦٧');
       await tester.tap(find.text('حفظ'));
       await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).first, '');
+      await tester.tap(find.text('حفظ'));
+      await tester.pumpAndSettle();
       expect(saves, [
+        ['', ''],
+        ['مسؤول تجريبي', ''],
         ['مسؤول تجريبي', '0501234567'],
+        ['', '0501234567'],
       ]);
       expect(find.textContaining('تعذر الحفظ'), findsOneWidget);
       expect(

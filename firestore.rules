@@ -69,11 +69,12 @@ service cloud.firestore {
 
       function validSupportContact() {
         let contact = request.resource.data;
+        let name = contact.get('name', '');
+        let phone = contact.get('phone', '');
         return contact.keys().hasOnly(['name', 'phone'])
-          && contact.keys().hasAll(['name', 'phone'])
-          && contact.name is string && contact.name.size() <= 80
-          && contact.name.matches('[^\\s\\p{Z}\\p{C}]([^\\p{C}]*[^\\s\\p{Z}\\p{C}])?')
-          && contact.phone is string && contact.phone.matches('[+]?[0-9]{7,15}');
+          && name is string && name.size() <= 80
+          && (name == '' || name.matches('[^\\s\\p{Z}\\p{C}]([^\\p{C}]*[^\\s\\p{Z}\\p{C}])?'))
+          && phone is string && (phone == '' || phone.matches('[+]?[0-9]{7,15}'));
       }
 
       function validHomeCard() {

@@ -102,4 +102,47 @@ class PrayerTimetable {
             return '${_two(minutes ~/ 60)}:${_two(minutes % 60)}';
           })
           .toList(growable: false);
+
+  /// Sunrise ends Fajr. The next obligatory prayer after Fajr is Dhuhr.
+  ({int? currentIndex, int nextIndex, Duration remaining}) prayerStatus(
+    MosqueClock clock,
+    PrayerSeason season,
+  ) {
+    final civil = clock.civil;
+    final today = DateTime.utc(civil.year, civil.month, civil.day);
+    DateTime instant(DateTime day, int winterMinutes) {
+      // CSV minutes are on Israel standard time (UTC+2) throughout the year.
+      final scheduled = day.add(Duration(minutes: winterMinutes - 120));
+      if (season == clock.season ||
+          MosqueClock(scheduled).seasonStart != clock.seasonStart) {
+        return scheduled;
+      }
+      // A manual selection shifts the displayed times until the DST change.
+      return scheduled.add(
+        Duration(hours: season == PrayerSeason.summer ? 1 : -1),
+      );
+    }
+
+    int? current = 5; // Isha continues across civil midnight.
+    final row = _rows[_key(today)]!;
+    for (var i = 0; i < row.length; i++) {
+      final at = instant(today, row[i]);
+      if (!at.isAfter(clock.utc)) {
+        current = i == 1 ? null : i;
+      } else if (i != 1) {
+        return (
+          currentIndex: current,
+          nextIndex: i,
+          remaining: at.difference(clock.utc),
+        );
+      }
+    }
+    final tomorrow = today.add(const Duration(days: 1));
+    final fajr = instant(tomorrow, _rows[_key(tomorrow)]!.first);
+    return (
+      currentIndex: current,
+      nextIndex: 0,
+      remaining: fajr.difference(clock.utc),
+    );
+  }
 }

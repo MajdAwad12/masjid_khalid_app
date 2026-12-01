@@ -152,9 +152,9 @@ async function main() {
       for (const token of [undefined, member.token, profileOnly.token, revoked.token]) {
         await no(write(support, contact, token), "unauthorized contact " + phase);
       }
-      for (const invalid of [{...valid, phone: ""}, {...valid, name: " "}, {...valid, name: " اسم"},
+      for (const invalid of [{...valid, phone: false}, {...valid, name: " "}, {...valid, name: " اسم"},
         {...valid, name: "اسم "}, {...valid, name: "a".repeat(81)}, {...valid, phone: "12-34"},
-        {phone: valid.phone}, {name: valid.name}, {...valid, extra: "no"}]) {
+        {name: false}, {...valid, extra: "no"}]) {
         await no(write(support, invalid, admin.token), "reject invalid contact " + phase);
       }
       await yes(write(support, contact, admin.token), "admin contact " + phase);
@@ -163,7 +163,12 @@ async function main() {
         assert.deepEqual((await read.json()).fields, fields(contact));
       }
     }
-    await yes(request("GET", "/" + support), "anyone can view published support contact");
+    for (const current of [{name: valid.name}, {phone: valid.phone}, {}, {name: "", phone: ""}]) {
+      await no(write(support, current), "guest cannot change optional contact");
+      await yes(write(support, current, admin.token), "admin can save optional contact");
+      const result = await yes(request("GET", "/" + support), "public sees only saved contact fields");
+      assert.deepEqual((await result.json()).fields ?? {}, fields(current));
+    }
     await no(request("GET", "/app_settings", admin.token), "settings cannot be enumerated");
     await no(request("DELETE", "/" + support, admin.token), "accidental delete is forbidden");
     await no(write("app_settings/other", valid, admin.token), "arbitrary config writes forbidden");

@@ -78,16 +78,12 @@ void main() {
                   AuthGate(
                     appBuilder: (isAdmin) => SupportContactCard(
                       isAdmin: isAdmin,
-                      fallbackName: 'الدعم',
-                      fallbackPhone: '',
                     ),
                   ),
                   SupportContactCard(
                     key: guestKey,
                     isAdmin: false,
                     firestore: guestDb,
-                    fallbackName: 'الدعم',
-                    fallbackPhone: '',
                   ),
                 ],
               ),

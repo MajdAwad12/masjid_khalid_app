@@ -1,3 +1,6 @@
+// The public contact for both legal notices and their hosted copies.
+const String publicSupportMailbox = 'exam_monitoirng_app@yahoo.com';
+
 // Shared with the legal Hosting generator. Keep the notice in a single raw literal.
 const String privacyNoticeAr = r'''
 تدير إدارة مسجد خالد بن الوليد هذا التطبيق لنشر الأخبار والدورات والأنشطة والوظائف البيتية. يستطيع الزائر تصفّح المحتوى دون إنشاء حساب.
