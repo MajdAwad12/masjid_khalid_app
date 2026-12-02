@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
+import re
 
 APP = Path(sys.argv[1])
 OUT = Path(sys.argv[2]).resolve()
@@ -64,12 +66,49 @@ def capture(udid, category, name, tab, target, work):
         print(category, name, "capture withheld:",type(e).__name__,flush=True)
         return dict(screen=name,status="withheld")
 
+def capture_ipad(udid, work):
+    reader = work / "read-frame"
+    frame = work / "frame.png"
+    cmd(["xcrun", "swiftc", str(Path(__file__).with_name("read-frame.swift")), "-o", str(reader)])
+    cmd(SIM + ["launch", udid, BUNDLE])
+    time.sleep(12)
+    clear_frames = 0
+    for attempt in range(20):
+        cmd(SIM + ["io", udid, "screenshot", str(frame)])
+        rows = json.loads(subprocess.check_output([str(reader), str(frame)]))
+        words = [row["text"] for row in rows]
+        button = next((row for row in rows if re.search(r"don.?t\s*allow", row["text"], re.I)), None)
+        if button or any(re.search(r"notification|would like", w, re.I) for w in words):
+            clear_frames = 0
+            print("Dismissing the system notification alert", flush=True)
+            # Use only a real, detected denial button. If Vision missed its
+            # label, address the system button through its accessibility text.
+            action = ('    point: "' + str(round(button["x"] * 100)) + '%,' +
+                      str(round(button["y"] * 100)) + '%"') if button else '    text: "(?i)Don.t Allow"\n    optional: true'
+            target = work / "dismiss.yaml"
+            target.write_text("appId: " + BUNDLE + "\n---\n- tapOn:\n" + action + "\n", encoding="utf-8")
+            subprocess.run(["maestro", "--device", udid, "test", str(target)], cwd=work,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=180)
+        else:
+            times = set(re.findall(r"(?<!\d)\d{1,2}:\d{2}(?!\d)", " ".join(words)))
+            clear_frames = clear_frames + 1 if len(times) >= 4 else 0
+            print("Home frame", attempt + 1, "distinct times", len(times), flush=True)
+            if clear_frames >= 2:
+                data = frame.read_bytes()
+                size = tuple(int.from_bytes(data[i:i+4], "big") for i in (16, 20))
+                assert data[:8] == b"\x89PNG\r\n\x1a\n" and size == (2064, 2752)
+                name = "ipad-13-01-home.png"
+                (OUT / name).write_bytes(data)
+                return dict(file=name, pixels=size, sha256=hashlib.sha256(data).hexdigest(), status="candidate")
+        time.sleep(4)
+    raise RuntimeError("No unobstructed, populated iPad Home screen verified")
+
 def main():
     devices=json.loads(subprocess.check_output(SIM+["list","devices","available","-j"]))["devices"]
     types=json.loads(subprocess.check_output(SIM+["list","devicetypes","-j"]))["devicetypes"]
     runtime=next(r for r in devices if r.endswith(".iOS-26-5"))
     report=dict(source=REV, version="1.0.1", build="5", origin="iOS Simulator, debug build of release source", runtime=runtime, xcode="26.6 (17F113)", flutter="3.50.0",devices={})
-    for category,model in [("ipad-13","iPad Pro 13-inch (M5)"),("iphone","iPhone 17 Pro")]:
+    for category,model in [("ipad-13","iPad Pro 13-inch (M5)")]:
         udid=next((d["udid"] for d in devices[runtime] if d["name"]==model),None)
         if not udid:
             dtype=next(d["identifier"] for d in types if d["name"]==model)
@@ -81,10 +120,7 @@ def main():
                 cmd(SIM+["boot",udid])
             cmd(SIM+["bootstatus",udid,"-b"])
             cmd(SIM+["install",udid,str(APP)])
-            cmd(SIM+["status_bar",udid,"override","--time","09:41","--batteryState","charged","--batteryLevel","100"])
-            for name,tab,target in SCREENS:
-                print(category,name,flush=True)
-                result["screens"].append(capture(udid,category,name,tab,target,tmp))
+            result["screens"].append(capture_ipad(udid,tmp))
         finally:
             (OUT/"provenance.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
             subprocess.run(SIM+["shutdown",udid],check=False)
